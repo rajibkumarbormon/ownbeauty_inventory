@@ -20,7 +20,9 @@ if (!defined('SHOP_DIR')) define('SHOP_DIR', '');
 const INV_REPO = 'rajibkumarbormon/ownbeauty_inventory';
 const INV_BRANCH = 'main';
 const INV_LOW = 10;   // this many or fewer = low stock
-const INV_TYPES = ['in' => 'Stock in', 'out' => 'Stock out', 'sale' => 'Sold (offline)', 'damage' => 'Damaged / expired', 'return' => 'Customer return', 'adjust' => 'Count correction', 'purchase' => 'Purchase'];
+const INV_TYPES = ['in' => 'Stock in', 'out' => 'Stock out', 'sale' => 'Sold (offline)', 'damage' => 'Damaged / expired', 'return' => 'Customer return', 'adjust' => 'Count correction', 'purchase' => 'Purchase', 'order' => 'Online order', 'unorder' => 'Order cancelled (back in stock)'];
+const INV_ORDER_STATUSES = ['Pending', 'Confirmed', 'Shipped', 'Delivered', 'Cancelled'];
+const INV_SCHEMA = '2';
 
 // ---------------- database ----------------
 function inv_pdo(): PDO {
@@ -33,7 +35,7 @@ function inv_mysql(): bool { return inv_pdo()->getAttribute(PDO::ATTR_DRIVER_NAM
 function inv_now(): int { return (int) round(microtime(true) * 1000); }
 
 function inv_meta_get(string $k): ?string {
-  try { $s = inv_pdo()->prepare('SELECT v FROM ob_meta WHERE k=?'); $s->execute([$k]); $r = $s->fetch(); return $r ? $r['v'] : null; }
+  try { $s = inv_pdo()->prepare('SELECT v FROM ob_meta WHERE k=?'); $s->execute([$k]); $r = $s->fetch(); $s->closeCursor(); return $r ? $r['v'] : null; }
   catch (Throwable $e) { return null; }
 }
 function inv_meta_set(string $k, string $v): void {
@@ -44,27 +46,29 @@ function inv_meta_set(string $k, string $v): void {
 /** The inventory's own tables. The shop's tables (ob_docs, ob_meta, ob_users) are only read and updated, never changed in shape. */
 function inv_schema(): void {
   static $done = false; if ($done) return; $done = true;
-  if (inv_meta_get('inv_schema') === '1') return;
+  if (inv_meta_get('inv_schema') === INV_SCHEMA) return;
   $pdo = inv_pdo();
   if (inv_mysql()) {
     $t = 'ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci';
     $pdo->exec("CREATE TABLE IF NOT EXISTS inv_moves (id BIGINT AUTO_INCREMENT PRIMARY KEY, pid VARCHAR(191) NOT NULL, type VARCHAR(16) NOT NULL, qty INT NOT NULL, qty_before INT NOT NULL, qty_after INT NOT NULL, cost DECIMAL(12,2) NULL, note VARCHAR(255) NOT NULL DEFAULT '', ref BIGINT NULL, user VARCHAR(80) NOT NULL DEFAULT '', created BIGINT NOT NULL, KEY pid (pid, created), KEY created (created), KEY ref (ref)) $t");
     $pdo->exec("CREATE TABLE IF NOT EXISTS inv_suppliers (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(120) NOT NULL, phone VARCHAR(40) NOT NULL DEFAULT '', address VARCHAR(255) NOT NULL DEFAULT '', note VARCHAR(255) NOT NULL DEFAULT '', created BIGINT NOT NULL) $t");
     $pdo->exec("CREATE TABLE IF NOT EXISTS inv_purchases (id BIGINT AUTO_INCREMENT PRIMARY KEY, supplier_id INT NULL, supplier VARCHAR(120) NOT NULL DEFAULT '', ref VARCHAR(80) NOT NULL DEFAULT '', day VARCHAR(10) NOT NULL, items LONGTEXT NOT NULL, total DECIMAL(12,2) NOT NULL DEFAULT 0, paid DECIMAL(12,2) NOT NULL DEFAULT 0, note VARCHAR(255) NOT NULL DEFAULT '', user VARCHAR(80) NOT NULL DEFAULT '', created BIGINT NOT NULL, KEY supplier_id (supplier_id), KEY day (day)) $t");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS inv_reminders (id BIGINT AUTO_INCREMENT PRIMARY KEY, odoc VARCHAR(191) NOT NULL, oid VARCHAR(64) NOT NULL, pid VARCHAR(191) NOT NULL, pname VARCHAR(255) NOT NULL DEFAULT '', qty INT NOT NULL DEFAULT 1, cname VARCHAR(120) NOT NULL DEFAULT '', phone VARCHAR(20) NOT NULL DEFAULT '', delivered BIGINT NOT NULL, days INT NOT NULL, due VARCHAR(10) NOT NULL, status VARCHAR(12) NOT NULL DEFAULT 'wait', coupon VARCHAR(32) NOT NULL DEFAULT '', sent_at BIGINT NULL, sent_via VARCHAR(12) NOT NULL DEFAULT '', sent_n INT NOT NULL DEFAULT 0, re_oid VARCHAR(64) NOT NULL DEFAULT '', re_total DECIMAL(12,2) NOT NULL DEFAULT 0, re_at BIGINT NULL, note VARCHAR(255) NOT NULL DEFAULT '', user VARCHAR(80) NOT NULL DEFAULT '', created BIGINT NOT NULL, UNIQUE KEY oidpid (oid, pid), KEY due (status, due), KEY phone (phone)) $t");
   } else {
     $pdo->exec("CREATE TABLE IF NOT EXISTS inv_moves (id INTEGER PRIMARY KEY AUTOINCREMENT, pid TEXT NOT NULL, type TEXT NOT NULL, qty INTEGER NOT NULL, qty_before INTEGER NOT NULL, qty_after INTEGER NOT NULL, cost REAL NULL, note TEXT NOT NULL DEFAULT '', ref INTEGER NULL, user TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL)");
     $pdo->exec("CREATE INDEX IF NOT EXISTS inv_moves_pid ON inv_moves (pid, created)");
     $pdo->exec("CREATE TABLE IF NOT EXISTS inv_suppliers (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, phone TEXT NOT NULL DEFAULT '', address TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL)");
     $pdo->exec("CREATE TABLE IF NOT EXISTS inv_purchases (id INTEGER PRIMARY KEY AUTOINCREMENT, supplier_id INTEGER NULL, supplier TEXT NOT NULL DEFAULT '', ref TEXT NOT NULL DEFAULT '', day TEXT NOT NULL, items TEXT NOT NULL, total REAL NOT NULL DEFAULT 0, paid REAL NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '', user TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL)");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS inv_reminders (id INTEGER PRIMARY KEY AUTOINCREMENT, odoc TEXT NOT NULL, oid TEXT NOT NULL, pid TEXT NOT NULL, pname TEXT NOT NULL DEFAULT '', qty INTEGER NOT NULL DEFAULT 1, cname TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', delivered INTEGER NOT NULL, days INTEGER NOT NULL, due TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'wait', coupon TEXT NOT NULL DEFAULT '', sent_at INTEGER NULL, sent_via TEXT NOT NULL DEFAULT '', sent_n INTEGER NOT NULL DEFAULT 0, re_oid TEXT NOT NULL DEFAULT '', re_total REAL NOT NULL DEFAULT 0, re_at INTEGER NULL, note TEXT NOT NULL DEFAULT '', user TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, UNIQUE (oid, pid))");
   }
-  inv_meta_set('inv_schema', '1');
+  inv_meta_set('inv_schema', INV_SCHEMA);
 }
 /** The shop runs the wholesale auto sync while people visit it: it finds this folder through the shared database. */
 function inv_remember_dir(): void { if (inv_meta_get('inv_dir') !== __DIR__) inv_meta_set('inv_dir', __DIR__); }
 
 // ---------------- the shop's documents (products, purchase prices) ----------------
 function inv_doc(string $col, string $id): ?array {
-  $s = inv_pdo()->prepare('SELECT data FROM ob_docs WHERE col=? AND id=?'); $s->execute([$col, $id]); $r = $s->fetch();
+  $s = inv_pdo()->prepare('SELECT data FROM ob_docs WHERE col=? AND id=?'); $s->execute([$col, $id]); $r = $s->fetch(); $s->closeCursor();
   return $r ? (json_decode($r['data'], true) ?: []) : null;
 }
 /** every document of one collection: id => data */
@@ -102,19 +106,21 @@ function inv_name(array $p): string {
  * $mode 'add': $qty is added (negative takes away). 'set': the quantity becomes $qty.
  * Returns [before, after].
  */
-function inv_stock(string $pid, string $mode, int $qty, string $type, string $note = '', ?int $ref = null, ?float $cost = null, ?array $alsoSet = null): array {
+function inv_stock(string $pid, string $mode, int $qty, string $type, string $note = '', ?int $ref = null, ?float $cost = null, ?array $alsoSet = null, int $sold = 0, bool $clamp = false): array {
   $pdo = inv_pdo(); $my = inv_mysql();
   $pdo->exec($my ? 'START TRANSACTION' : 'BEGIN IMMEDIATE');
   try {
-    $s = $pdo->prepare('SELECT data FROM ob_docs WHERE col=? AND id=?' . ($my ? ' FOR UPDATE' : '')); $s->execute(['products', $pid]); $r = $s->fetch();
+    $s = $pdo->prepare('SELECT data FROM ob_docs WHERE col=? AND id=?' . ($my ? ' FOR UPDATE' : '')); $s->execute(['products', $pid]); $r = $s->fetch(); $s->closeCursor();
     if (!$r) throw new RuntimeException('Product not found');
     $p = json_decode($r['data'], true) ?: [];
     $before = (int)($p['stock'] ?? 0);
     $after = $mode === 'set' ? $qty : $before + $qty;
+    if ($after < 0 && $clamp) $after = 0;
     if ($after < 0) throw new RuntimeException(inv_name($p) . ": only $before in stock, cannot take away " . abs($qty));
     $p['stock'] = $after;
     if (!empty($p['wsOut'])) unset($p['wsOut']);   // a quantity set by hand ends the "out at wholesale" hold
     if ($alsoSet) $p = array_merge($p, $alsoSet);
+    if ($sold) $p['sold'] = max(0, (int)($p['sold'] ?? 0) + $sold);
     $pdo->prepare('UPDATE ob_docs SET data=?, updated=? WHERE col=? AND id=?')->execute([json_encode($p, JSON_UNESCAPED_UNICODE), inv_now(), 'products', $pid]);
     if ($after !== $before || $type !== 'adjust')
       $pdo->prepare('INSERT INTO inv_moves (pid,type,qty,qty_before,qty_after,cost,note,ref,user,created) VALUES (?,?,?,?,?,?,?,?,?,?)')
@@ -156,7 +162,7 @@ function inv_user(): ?array {
   static $u = false; if ($u !== false) return $u;
   inv_session(); $u = null;
   if (empty($_SESSION['inv_uid'])) return null;
-  $s = inv_pdo()->prepare('SELECT * FROM ob_users WHERE id=?'); $s->execute([(int)$_SESSION['inv_uid']]); $r = $s->fetch();
+  $s = inv_pdo()->prepare('SELECT * FROM ob_users WHERE id=?'); $s->execute([(int)$_SESSION['inv_uid']]); $r = $s->fetch(); $s->closeCursor();
   if (!$r || !$r['active'] || !in_array($r['role'], ['owner', 'admin'], true) || ($_SESSION['inv_pw'] ?? '') !== substr(hash('sha256', $r['pass']), 0, 16)) { unset($_SESSION['inv_uid']); return null; }
   return $u = $r;
 }

@@ -74,6 +74,8 @@ V.dashboard = async () => {
     ${tile("Selling at a loss", loss, "Price below purchase price", go("loss"), loss ? "bad" : "")}
     ${tile("Bought this month", tk(d.month.bought), d.month.purchases + " purchases", "#purchases")}
     ${tile("Due to suppliers", tk(d.due), "Not paid yet", "#suppliers", d.due > 0 ? "warn" : "")}
+    ${tile("New orders", d.orders.Pending || 0, `${d.orders.Confirmed || 0} to pack · ${d.orders.Shipped || 0} on the way`, "#orders?tab=Pending", d.orders.Pending ? "warn" : "")}
+    ${tile("Re-order reminders", d.rmDue, "customers whose product is finishing", "#reorder", d.rmDue ? "warn" : "")}
   </div>
   <div class="grid2">
     <section class="panel"><div class="ph"><h2>Running low</h2><a href="${go("low")}">See all →</a></div>
@@ -218,7 +220,7 @@ async function showPurchase(id) {
 
 function moveForm(pid, type) {
   const p = S.byId[pid]; if (!p) return;
-  const opts = Object.entries(S.types).filter(([k]) => k !== "purchase");
+  const opts = Object.entries(S.types).filter(([k]) => !["purchase", "order", "unorder"].includes(k));
   modal(`<form data-form="move"><h2>${esc(p.n)}</h2><p class="muted">Now <b>${p.qty}</b> in stock</p><input type="hidden" name="id" value="${esc(pid)}">
     <label>What happened?<select class="in" name="type">${opts.map(([k, l]) => `<option value="${k}" ${k === type ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label>
     <label><span data-qlbl>${type === "adjust" ? "Real count on the shelf" : "How many pieces?"}</span><input class="in num" type="number" min="0" step="1" name="qty" required></label>
@@ -557,6 +559,195 @@ document.addEventListener("submit", async e => {
   const m = /\[([^\]]+)\]\s*$/.exec(f.p.value), k = /\[([^\]]+)\]\s*$/.exec(f.k.value);
   if (await wsLink(m ? m[1] : "", k ? k[1] : f.k.value)) wsAfter();
 });
+
+/* ---------- orders from the shop ---------- */
+const OST = ["Pending", "Confirmed", "Shipped", "Delivered", "Cancelled"];
+const oDate = s => { const d = new Date(s); return isNaN(d) ? "" : d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }); };
+const waNum = ph => { const d = String(ph || "").replace(/\D/g, "").replace(/^880/, "0").replace(/^88/, ""); return /^01\d{9}$/.test(d) ? "88" + d : ""; };
+const pill = s => `<span class="pill s-${esc(s)}">${esc(s)}</span>`;
+async function loadOrders() { const d = await api("orders"); S.orders = d.orders; S.oById = {}; d.orders.forEach(o => S.oById[o.doc + "|" + o.id] = o); }
+V.orders = async params => {
+  await loadOrders();
+  const F = S.of || (S.of = { tab: "all", q: "", page: 1 }); if (params.tab) { F.tab = params.tab; F.page = 1; }
+  const q = F.q.trim().toLowerCase();
+  const cnt = s => S.orders.filter(o => s === "all" || o.status === s).length;
+  const L = S.orders.filter(o => (F.tab === "all" || o.status === F.tab) && (!q || [o.id, o.name, o.phone, o.district, o.items.map(i => i.n).join(" ")].join(" ").toLowerCase().includes(q)));
+  const per = 50, pages = Math.max(1, Math.ceil(L.length / per)); if (F.page > pages) F.page = 1;
+  const today0 = today(), counted = o => ["Confirmed", "Shipped", "Delivered"].includes(o.status);
+  const td = S.orders.filter(o => o.date.slice(0, 10) === today0 && o.status !== "Cancelled");
+  return `<div class="head"><h1>Orders</h1><div class="acts"><a class="btn ghost" href="${esc(S.shop)}/admin/orders" target="_blank" rel="noopener">Open in shop admin ↗</a></div></div>
+  <div class="tiles">
+    <a class="tile ${cnt("Pending") ? "warn" : ""}" href="#orders?tab=Pending"><small>Waiting to confirm</small><b>${cnt("Pending")}</b><span>call and confirm</span></a>
+    <a class="tile" href="#orders?tab=Confirmed"><small>To pack and ship</small><b>${cnt("Confirmed")}</b><span>confirmed</span></a>
+    <a class="tile" href="#orders?tab=Shipped"><small>On the way</small><b>${cnt("Shipped")}</b><span>with the courier</span></a>
+    <div class="tile"><small>Today</small><b>${td.length}</b><span>${tk(td.reduce((a, o) => a + o.total, 0))}</span></div>
+  </div>
+  <div class="filters"><input class="in" type="search" placeholder="Search order no., name, phone, product…" value="${esc(F.q)}" data-of="q" aria-label="Search orders"></div>
+  <div class="chips">${["all", ...OST].map(s => `<button type="button" class="chip ${F.tab === s ? "on" : ""}" data-otab="${s}"><b>${cnt(s)}</b>${s === "all" ? "All" : s}</button>`).join("")}</div>
+  <div class="panel tablewrap">${L.length ? `<table class="otab"><thead><tr><th>Order</th><th>Customer</th><th>Products</th><th>Total</th><th>Status</th></tr></thead><tbody>
+    ${L.slice((F.page - 1) * per, F.page * per).map(o => `<tr class="click" data-oopen="${esc(o.doc + "|" + o.id)}">
+      <td><b>${esc(o.id)}</b><small class="muted">${oDate(o.date)}</small></td>
+      <td data-l="Customer"><span><b>${esc(o.name || "—")}</b><small class="muted">${esc(o.phone)}${o.district ? " · " + esc(o.district) : ""}</small></span></td>
+      <td data-l="Products"><small>${o.items.map(i => `${esc(i.n)} ×${i.q}`).join("<br>")}</small></td>
+      <td data-l="Total" class="n"><b>${tk(o.total)}</b>${o.coupon ? `<small class="muted">${esc(o.coupon)}</small>` : ""}</td>
+      <td data-l="Status"><select class="in sm st-sel s-${esc(o.status)}" data-ostatus="${esc(o.doc + "|" + o.id)}" aria-label="Status of ${esc(o.id)}">${OST.map(s => `<option ${s === o.status ? "selected" : ""}>${s}</option>`).join("")}</select></td></tr>`).join("")}</tbody></table>`
+    : `<p class="muted pad">No orders here.</p>`}</div>
+  ${pager(F.page, pages, "data-opage")}
+  <p class="muted sm">Orders come from the shop by themselves. Changing the status here works as in the shop: from <b>Confirmed</b> the goods leave the stock (written in Stock history as "Online order"), a cancelled order puts them back, and the customer gets the status SMS you set in the shop. Delivered orders start a <a href="#reorder">re-order reminder</a>.</p>`;
+};
+function orderModal(key) {
+  const o = S.oById[key]; if (!o) return;
+  const ph = waNum(o.phone), dl = o.history.filter(h => h.s === "Delivered").pop();
+  modal(`<div class="ph"><h2>Order ${esc(o.id)}</h2>${pill(o.status)}</div>
+    <p class="muted sm">${oDate(o.date)} · ${o.pay === "cod" ? "Cash on delivery" : esc(o.pay)}${o.trx ? " · TrxID " + esc(o.trx) : ""}${o.paid ? " · paid" : ""}</p>
+    <div class="ocust"><b>${esc(o.name || "—")}</b><span>${esc(o.phone)}</span><span class="muted">${esc([o.addr, o.district].filter(Boolean).join(", "))}</span>
+      <span class="acts left">${ph ? `<a class="btn sm ghost" href="tel:+${ph}">📞 Call</a><a class="btn sm ghost" href="https://wa.me/${ph}" target="_blank" rel="noopener">WhatsApp</a>` : ""}</span></div>
+    ${o.note ? `<p class="notice">${esc(o.note)}</p>` : ""}
+    <table class="lines"><thead><tr><th>Product</th><th>Qty</th><th>Price</th><th>${o.status === "Delivered" ? "Runs out" : ""}</th></tr></thead><tbody>
+      ${o.items.map(i => `<tr><td>${esc(i.n)}${i.shade ? ` <small class="muted">${esc(i.shade)}</small>` : ""}</td><td>${i.q}</td><td>${tk(i.p * i.q)}</td><td>${i.rm ? `<a href="#reorder">${fmtDay(i.rm.due)}</a>` : ""}</td></tr>`).join("")}</tbody></table>
+    <div class="sumbox"><small>Subtotal ${tk(o.sub)} · delivery ${tk(o.ship)}${o.disc ? ` · discount −${tk(o.disc)}` : ""}${o.coupon ? ` (${esc(o.coupon)})` : ""}</small><b>${tk(o.total)}</b></div>
+    <h3 class="sm">Status</h3><div class="chips">${OST.map(s => `<button type="button" class="chip ${s === o.status ? "on" : ""}" data-oset="${esc(key)}|${s}">${s}</button>`).join("")}</div>
+    ${o.history.length ? `<ul class="olog">${o.history.map(h => `<li><b>${esc(h.s)}</b> · ${h.at ? when(new Date(h.at).getTime()) : ""}${h.by ? " · " + esc(h.by) : ""}</li>`).join("")}</ul>` : ""}
+    <div class="macts"><span class="grow"></span><button type="button" class="btn ghost" data-act="close">Close</button></div>`);
+}
+async function setOStatus(key, status) {
+  const o = S.oById[key]; if (!o || o.status === status) return;
+  if (status === "Cancelled" && !confirm(`Cancel order ${o.id}?${["Confirmed", "Shipped", "Delivered"].includes(o.status) ? " Its products go back into stock." : ""}`)) { rerender(); return; }
+  const [doc, id] = [key.slice(0, key.lastIndexOf("|")), o.id];
+  try {
+    const r = await api("order_status", { doc, id, status });
+    toast(`${id} → ${status}` + (r.warn && r.warn.length ? " · " + r.warn.join("; ") : ""), !!(r.warn && r.warn.length));
+    S.products = null; await loadOrders();
+    if (!$("#modal").hidden) orderModal(key); if (route().name === "orders") rerender();
+  } catch (e) { toast(e.message, true); rerender(); }
+}
+
+/* ---------- re-order reminders ---------- */
+const RMT = [["due", "Remind now"], ["soon", "Coming up"], ["sent", "Reminded"], ["won", "Ordered again"], ["closed", "Closed"], ["days", "Product use time"]];
+const dayDiff = (a, b) => Math.round((new Date(a + "T00:00:00Z") - new Date(b + "T00:00:00Z")) / 864e5);
+V.reorder = async params => {
+  const d = await api("rm_list"); S.rm = d; await loadProducts(); const C = d.cfg, T = d.today, R = d.reminders;
+  const F = S.rf || (S.rf = { tab: "due", q: "", page: 1 }); if (params.tab) { F.tab = params.tab; F.page = 1; }
+  const lim = new Date(Date.parse(T + "T00:00:00Z") + C.before * 864e5).toISOString().slice(0, 10);
+  const grp = { due: r => r.status === "wait" && r.due <= lim, soon: r => r.status === "wait" && r.due > lim, sent: r => r.status === "sent", won: r => r.status === "reordered", closed: r => r.status === "closed" };
+  const sent30 = R.filter(r => r.sent_at && r.sent_at > Date.now() - 30 * 864e5), won = R.filter(r => r.status === "reordered" && r.sent_at), wonAll = R.filter(r => r.status === "reordered");
+  const sentAll = R.filter(r => r.sent_at), rate = sentAll.length ? Math.round(won.length / sentAll.length * 100) : null;
+  const tiles = `<div class="tiles">
+    <a class="tile ${R.filter(grp.due).length ? "warn" : ""}" href="#reorder?tab=due"><small>Remind now</small><b>${R.filter(grp.due).length}</b><span>finishing in ${C.before} days or less</span></a>
+    <a class="tile" href="#reorder?tab=soon"><small>Coming up</small><b>${R.filter(r => grp.soon(r) && r.due <= new Date(Date.parse(T) + 30 * 864e5).toISOString().slice(0, 10)).length}</b><span>in the next 30 days</span></a>
+    <a class="tile" href="#reorder?tab=sent"><small>Reminded (30 days)</small><b>${sent30.length}</b><span>${R.filter(grp.sent).length} still waiting</span></a>
+    <a class="tile good" href="#reorder?tab=won"><small>Ordered again</small><b>${wonAll.length}</b><span>${rate == null ? "" : rate + "% after a reminder · "}${tk(wonAll.reduce((a, r) => a + r.re_total, 0))}</span></a></div>`;
+  const tabs = `<div class="chips">${RMT.map(([k, l]) => `<button type="button" class="chip ${F.tab === k ? "on" : ""}" data-rtab="${k}">${k === "days" ? "" : `<b>${R.filter(grp[k]).length}</b>`}${l}</button>`).join("")}</div>`;
+  const head = `<div class="head"><h1>Re-order reminders</h1><div class="acts"><button type="button" class="btn ghost" data-rmcfg>⚙ Settings</button></div></div>`;
+  const intro = `<p class="muted sm rmintro">When an order is <b>Delivered</b>, each product gets a date when it will probably run out (delivery day + how long one piece lasts × quantity). A few days before, it shows here so you can remind the customer, with a personal coupon if you like. When they order the same product again (or use the coupon), it moves to <b>Ordered again</b> by itself.${d.sync.new ? ` <b>${d.sync.new} new</b> from delivered orders.` : ""}</p>`;
+  if (F.tab === "days") return head + tiles + tabs + rmDays();
+  const q = F.q.trim().toLowerCase();
+  const L = R.filter(grp[F.tab]).filter(r => !q || [r.cname, r.phone, r.pname, r.oid].join(" ").toLowerCase().includes(q));
+  if (F.tab === "sent" || F.tab === "won" || F.tab === "closed") L.sort((a, b) => (b.re_at || b.sent_at || b.created) - (a.re_at || a.sent_at || a.created));
+  const per = 50, pages = Math.max(1, Math.ceil(L.length / per)); if (F.page > pages) F.page = 1;
+  const left = r => { const n = dayDiff(r.due, T); return n < 0 ? `<span class="st out">ran out ${-n} day${n === -1 ? "" : "s"} ago</span>` : n === 0 ? `<span class="st out">runs out today</span>` : `<span class="st ${n <= C.before ? "low" : "ok"}">in ${n} day${n === 1 ? "" : "s"}</span>`; };
+  const rows = L.slice((F.page - 1) * per, F.page * per).map(r => `<tr>
+    <td><b>${esc(r.cname || "—")}</b><small class="muted">${esc(r.phone)} · <a href="#orders" data-oq="${esc(r.oid)}">${esc(r.oid)}</a></small></td>
+    <td data-l="Product"><span>${esc(r.pname)}${r.qty > 1 ? ` <b>×${r.qty}</b>` : ""}<small class="muted">delivered ${fmtDay(new Date(r.delivered + 6 * 36e5).toISOString().slice(0, 10))}</small></span></td>
+    <td data-l="Lasts"><button type="button" class="linkish" data-rmdays="${r.id}" title="Change how long it lasts">${r.days} days ✎</button></td>
+    <td data-l="Runs out"><input class="in sm" type="date" value="${esc(r.due)}" data-rmdue="${r.id}" aria-label="Runs out on"><small>${r.status === "wait" ? left(r) : ""}</small></td>
+    <td data-l="">${r.status === "reordered" ? `<span class="st ok">✓ ${esc(r.re_oid)} · ${tk(r.re_total)}</span>${r.sent_at ? `<small class="muted">after a reminder${r.coupon ? " · " + esc(r.coupon) : ""}</small>` : `<small class="muted">by themselves</small>`}`
+      : r.status === "sent" ? `<small class="muted">Reminded ${when(r.sent_at)} by ${esc(r.sent_via)}${r.sent_n > 1 ? ` (${r.sent_n}×)` : ""}${r.coupon ? " · " + esc(r.coupon) : ""}</small>` : r.status === "closed" ? `<small class="muted">Closed</small>` : ""}
+      ${r.note ? `<small class="muted">📝 ${esc(r.note)}</small>` : ""}</td>
+    <td class="rowacts">${r.status === "closed" || r.status === "reordered" ? `<button type="button" class="btn sm ghost" data-rmset="${r.id}|wait">Open again</button>`
+      : `<button type="button" class="btn sm" data-rmsend="${r.id}">${r.status === "sent" ? "Remind again" : "Remind"}</button><button type="button" class="btn sm ghost" data-rmnote="${r.id}" title="Note">📝</button><button type="button" class="btn sm ghost" data-rmset="${r.id}|closed" title="Finished: no reminder">Close</button>`}</td></tr>`).join("");
+  const empty = { due: "Nobody needs a reminder right now.", soon: "Nothing coming up. Reminders appear when orders are delivered.", sent: "No reminders sent yet.", won: "Nobody has ordered again yet.", closed: "Nothing closed." }[F.tab];
+  return head + tiles + intro + tabs + `<div class="filters"><input class="in" type="search" placeholder="Search name, phone, product…" value="${esc(F.q)}" data-rf="q" aria-label="Search reminders"></div>
+  <div class="panel tablewrap">${L.length ? `<table class="rmtab"><thead><tr><th>Customer</th><th>Product</th><th>Lasts</th><th>Runs out</th><th></th><th></th></tr></thead><tbody>${rows}</tbody></table>` : `<p class="muted pad">${empty}</p>`}</div>${pager(F.page, pages, "data-rpage")}`;
+};
+function rmDays() {
+  const q = (S.rf.dq || "").toLowerCase(), L = S.products.filter(p => !q || (p.n + " " + p.c).toLowerCase().includes(q));
+  return `<p class="muted sm rmintro">How many days one piece lasts when used as directed. The guess comes from the size in the name (for example 87 ml cleanser ÷ 1.5 ml a day ≈ 58 days). Type your own number to change it; it is used for the next delivered orders. Empty = use the guess.</p>
+  <div class="filters"><input class="in" type="search" placeholder="Search products…" value="${esc(S.rf.dq || "")}" data-rf="dq" aria-label="Search products"></div>
+  <div class="panel tablewrap"><table class="rmtab"><thead><tr><th>Product</th><th>Guess</th><th>Lasts (days)</th></tr></thead><tbody>
+  ${L.slice(0, 300).map(p => `<tr><td><b>${esc(p.n)}</b><small class="muted">${esc(p.c)}</small></td><td data-l="Guess"><span>${p.dguess[0]} days<small class="muted">${esc(p.dguess[1])}</small></span></td>
+    <td data-l="Lasts"><input class="in num sm" type="number" min="1" max="730" value="${p.days || ""}" placeholder="${p.dguess[0]}" data-pdays="${esc(p.id)}" aria-label="Days ${esc(p.n)} lasts"></td></tr>`).join("")}</tbody></table></div>
+  ${L.length > 300 ? `<p class="muted sm">Showing 300 of ${L.length}. Search to find others.</p>` : ""}`;
+}
+async function rmSendForm(id) {
+  const r = S.rm.reminders.find(x => x.id === +id); if (!r) return;
+  const C = S.rm.cfg, want = S.rmCp ?? C.coupon.on;
+  let m; try { m = await api("rm_msg", { id: r.id, coupon: want }); } catch (e) { toast(e.message, true); return; }
+  const ph = waNum(r.phone), offer = C.coupon.type === "percent" ? C.coupon.value + "%" : C.coupon.type === "ship" ? "free delivery" : tk(C.coupon.value);
+  modal(`<h2>Remind ${esc(r.cname || r.phone)}</h2>
+    <p class="muted sm">${esc(r.pname)}${r.qty > 1 ? " ×" + r.qty : ""} · runs out ${fmtDay(r.due)} · ${esc(r.phone)}</p>
+    <label class="check"><input type="checkbox" data-rmcp="${r.id}" ${want ? "checked" : ""}> Give a personal coupon (${esc(offer)} off, valid ${C.coupon.days} days${C.coupon.min ? `, on orders over ${tk(C.coupon.min)}` : ""})</label>
+    ${m.code ? `<p class="cpcode">Coupon <b>${esc(m.code)}</b> <small class="muted">valid till ${fmtDay(m.exp)} · for one order · not shown on the shop's offer page</small></p>` : ""}
+    <form data-form="rmsend"><input type="hidden" name="id" value="${r.id}">
+    <label>Message<textarea class="in" name="msg" rows="4" maxlength="600" data-rmmsg>${esc(m.msg)}</textarea><small class="muted" data-rmlen>${m.msg.length} letters · ${/[^\x00-\x7F]/.test(m.msg) ? Math.ceil(m.msg.length / 67) : Math.ceil(m.msg.length / 153)} SMS</small></label>
+    <div class="rmvia">
+      ${S.rm.sms ? `<button class="btn" name="via" value="sms">✉ Send SMS</button>` : `<span class="muted sm">SMS is off in the shop (Admin → SMS).</span>`}
+      ${ph ? `<button type="button" class="btn ghost" data-rmwa="${r.id}">WhatsApp</button><a class="btn ghost" href="tel:+${ph}" data-rmcall="${r.id}">📞 Call</a>` : ""}
+      <button type="button" class="btn ghost" data-rmcopy>Copy</button></div></form>
+    <div class="macts"><span class="muted sm">WhatsApp and Call open on your phone; the reminder is then marked as sent.</span><span class="grow"></span><button type="button" class="btn ghost" data-act="close">Cancel</button></div>`);
+}
+async function rmMark(id, via, msg) { await api("rm_send", { id: +id, via, msg }); closeModal(); toast("Marked as reminded"); rerender(); }
+function rmCfgForm() {
+  const C = S.rm.cfg, cp = C.coupon;
+  modal(`<h2>Re-order reminder settings</h2><form data-form="rmcfg">
+    <div class="fgrid"><label>Show this many days before it runs out<input class="in" type="number" name="before" min="0" max="60" value="${C.before}"></label>
+      <label>Orders delivered in the last (days)<input class="in" type="number" name="maxAge" min="30" max="730" value="${C.maxAge}"></label><span></span></div>
+    <label class="check"><input type="checkbox" name="cpon" ${cp.on ? "checked" : ""}> Give a personal coupon by default</label>
+    <div class="fgrid"><label>Coupon<select class="in" name="type">${[["percent", "Percent off"], ["flat", "Taka off"], ["ship", "Free delivery"]].map(([k, l]) => `<option value="${k}" ${cp.type === k ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+      <label>Value<input class="in" type="number" name="value" min="0" step="any" value="${cp.value}"></label>
+      <label>Valid for (days)<input class="in" type="number" name="days" min="1" max="90" value="${cp.days}"></label>
+      <label>Minimum order (৳)<input class="in" type="number" name="min" min="0" value="${cp.min}"></label></div>
+    <label>Message with a coupon<textarea class="in" name="tpl" rows="3" maxlength="500">${esc(C.tpl)}</textarea></label>
+    <label>Message without a coupon<textarea class="in" name="tplNoCode" rows="3" maxlength="500">${esc(C.tplNoCode)}</textarea></label>
+    <p class="muted sm">You can use {name} (first name), {product}, {code}, {offer}, {until} (coupon end date), {link} (product page) and {hotline}. Short English messages cost 1 SMS (160 letters); Bangla costs 1 SMS per 70 letters.</p>
+    <div class="macts"><span class="grow"></span><button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn">Save</button></div></form>`);
+}
+
+document.addEventListener("click", async e => {
+  const el = e.target.closest && e.target.closest("[data-otab],[data-opage],[data-oopen],[data-oset],[data-rtab],[data-rpage],[data-rmsend],[data-rmset],[data-rmdays],[data-rmnote],[data-rmcfg],[data-rmwa],[data-rmcall],[data-rmcopy],[data-oq]"); if (!el) return;
+  const d = el.dataset;
+  if (d.otab) { S.of.tab = d.otab; S.of.page = 1; history.replaceState(null, "", "#orders"); rerender(); }
+  else if (d.opage) { S.of.page = +d.opage; render(); }
+  else if (d.oopen) { if (e.target.closest("select,a,button")) return; orderModal(d.oopen); }
+  else if (d.oset) { const i = d.oset.lastIndexOf("|"); setOStatus(d.oset.slice(0, i), d.oset.slice(i + 1)); }
+  else if (d.oq) { S.of = { tab: "all", q: d.oq, page: 1 }; }
+  else if (d.rtab) { S.rf.tab = d.rtab; S.rf.page = 1; history.replaceState(null, "", "#reorder"); rerender(); }
+  else if (d.rpage) { S.rf.page = +d.rpage; render(); }
+  else if (d.rmsend) rmSendForm(d.rmsend);
+  else if (d.rmcfg !== undefined) rmCfgForm();
+  else if (d.rmset) { const [id, st] = d.rmset.split("|"); try { await api("rm_edit", { id: +id, status: st }); toast(st === "closed" ? "Closed: no reminder for this one" : "Opened again"); rerender(); } catch (er) { toast(er.message, true); } }
+  else if (d.rmdays) {
+    const r = S.rm.reminders.find(x => x.id === +d.rmdays), n = prompt(`How many days does it last? (${r.pname}${r.qty > 1 ? " ×" + r.qty : ""})`, r.days); if (n === null) return;
+    const all = r.qty >= 1 && confirm(`Use ${Math.round(+n / r.qty)} days for every future order of this product too?`);
+    try { await api("rm_edit", { id: r.id, days: +n, all }); rerender(); } catch (er) { toast(er.message, true); }
+  }
+  else if (d.rmnote) { const r = S.rm.reminders.find(x => x.id === +d.rmnote), n = prompt("Note (for example: called, will order next week)", r.note || ""); if (n === null) return; try { await api("rm_edit", { id: r.id, note: n }); rerender(); } catch (er) { toast(er.message, true); } }
+  else if (d.rmwa) { const r = S.rm.reminders.find(x => x.id === +d.rmwa), msg = $("[data-rmmsg]").value; window.open(`https://wa.me/${waNum(r.phone)}?text=${encodeURIComponent(msg)}`, "_blank", "noopener"); rmMark(r.id, "whatsapp", msg).catch(er => toast(er.message, true)); }
+  else if (d.rmcall) { rmMark(d.rmcall, "call", $("[data-rmmsg]").value).catch(er => toast(er.message, true)); }
+  else if (d.rmcopy !== undefined) { const v = $("[data-rmmsg]").value; (navigator.clipboard ? navigator.clipboard.writeText(v) : Promise.reject()).then(() => toast("Copied"), () => toast("Select the text and copy it", true)); }
+});
+document.addEventListener("change", async e => {
+  const t = e.target, d = t.dataset || {};
+  if (d.ostatus) setOStatus(d.ostatus, t.value);
+  else if (d.rmdue) { try { await api("rm_edit", { id: +d.rmdue, due: t.value }); toast("Date saved"); rerender(); } catch (er) { toast(er.message, true); } }
+  else if (d.pdays) { try { await api("pdays", { id: d.pdays, days: +t.value || 0 }); const p = S.byId[d.pdays]; p.days = +t.value || null; toast("Saved"); } catch (er) { toast(er.message, true); } }
+  else if (d.rmcp) { S.rmCp = t.checked; rmSendForm(d.rmcp); }
+});
+document.addEventListener("input", e => {
+  const t = e.target, d = t.dataset || {};
+  if (d.of) { S.of[d.of] = t.value; S.of.page = 1; clearTimeout(S.oft); S.oft = setTimeout(async () => { await rerender(); const n = $("[data-of]"); if (n) { n.focus(); n.selectionStart = n.selectionEnd = n.value.length; } }, 300); }
+  else if (d.rf) { S.rf[d.rf] = t.value; S.rf.page = 1; clearTimeout(S.rft); S.rft = setTimeout(async () => { await rerender(); const n = $(`[data-rf="${d.rf}"]`); if (n) { n.focus(); n.selectionStart = n.selectionEnd = n.value.length; } }, 300); }
+  else if ("rmmsg" in d) { const v = t.value, n = $("[data-rmlen]"); if (n) n.textContent = `${v.length} letters · ${/[^\x00-\x7F]/.test(v) ? Math.ceil(v.length / 67) : Math.ceil(v.length / 153)} SMS`; }
+});
+document.addEventListener("submit", async e => {
+  const f = e.target, kind = f.dataset.form; if (kind !== "rmsend" && kind !== "rmcfg") return; e.preventDefault(); e.stopImmediatePropagation();
+  const btn = e.submitter; if (btn) btn.disabled = true;
+  try {
+    if (kind === "rmsend") { await api("rm_send", { id: +f.id.value, via: "sms", msg: f.msg.value }); closeModal(); toast("SMS sent"); rerender(); }
+    else { const x = Object.fromEntries(new FormData(f)); await api("rm_cfg", { cfg: { before: +x.before, maxAge: +x.maxAge, tpl: x.tpl, tplNoCode: x.tplNoCode, coupon: { on: !!x.cpon, type: x.type, value: +x.value, days: +x.days, min: +x.min } } }); S.rmCp = null; closeModal(); toast("Settings saved"); rerender(); }
+  } catch (er) { toast(er.message, true); }
+  if (btn && document.contains(btn)) btn.disabled = false;
+}, true);
 
 /* ---------- router ---------- */
 function route() {

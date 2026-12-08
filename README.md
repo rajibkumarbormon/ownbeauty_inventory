@@ -5,6 +5,9 @@ A separate project from the shop ([own_beauty](https://github.com/rajibkumarborm
 so quantities and prices changed here show on the shop at once, and the shop's owner/admin accounts log in here.
 
 ## What it does
+- **Orders**: the shop's orders, by status, with search. Changing the status here works as in the shop: from Confirmed the goods leave the stock ("Online order" in Stock history), cancelling puts them back, and the customer gets the shop's status SMS.
+- **Re-order reminders**: every product of a Delivered order gets the day it will probably run out (delivery day + days one piece lasts × quantity; guessed from the size in the name, or set by hand per product or per order). A few days before, remind the customer by SMS (the shop's gateway), WhatsApp or a call, with a personal one-order coupon (hidden from the shop's offer page, ends on its date). When they order the same product again or use the coupon, it is counted as won.
+- **Wholesale sync**: link to wholesalemart.bd: purchase prices and stock status follow the wholesale shop.
 - **Dashboard**: stock value (at purchase and selling price), low stock, out of stock, products sold at a loss, money due to suppliers, latest stock changes.
 - **Stock & prices**: edit purchase price, regular price, discount price and quantity for many products, then save once. Filters, search, CSV download.
 - **Stock in / out** for one product: stock in, stock out, sold offline, damaged/expired, customer return, count correction. Each one is kept in the history with who did it.
@@ -17,7 +20,7 @@ so quantities and prices changed here show on the shop at once, and the shop's o
 
 ## Files
 - `index.php` the app page, `app.js` / `app.css` its code and look
-- `api.php` all reads and saves, `lib.php` database and login helpers
+- `api.php` all reads and saves, `lib.php` database and login helpers, `orders.php` orders and re-order reminders, `wholesale.php` wholesale sync
 - `login.php` log in (shop owner or admin accounts), `update.php` installs the newest version from GitHub
 - `vendor/zxing.min.js` barcode reader for browsers without one built in ([@zxing/library](https://github.com/zxing-js/library) 0.21.3, MIT)
 - `config.sample.php` only needed when the shop's settings are not found by themselves (see INSTALL-BANGLA.txt)

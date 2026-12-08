@@ -16,7 +16,7 @@ RewriteRule (^|/)\.(?!well-known/) - [F,L]
 </IfModule>
 
 # settings, helpers, notes and the test folder are never downloadable
-<FilesMatch "^(config|config\.sample|lib)\.php$|^\.|^error_log$|\.(zip|txt|md|log|ini|bak|sql|env|sqlite)$">
+<FilesMatch "^(config|config\.sample|lib|orders)\.php$|^\.|^error_log$|\.(zip|txt|md|log|ini|bak|sql|env|sqlite)$">
   Require all denied
 </FilesMatch>
 <Files "robots.txt">

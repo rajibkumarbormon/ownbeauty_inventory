@@ -176,3 +176,20 @@ table.wstab td.name small{display:block}
 @media(max-width:760px){.wsopts,.wssg,.wslink{grid-template-columns:1fr}}
 table.wstab td.name b{display:block}
 @media(max-width:760px){table.wstab td.name{display:block}table.wstab td.name small{display:block}}
+
+/* orders and re-order reminders */
+.pill,.st-sel{font-weight:700}
+.pill{display:inline-block;padding:3px 10px;border-radius:99px;font-size:12px;background:var(--bg)}
+.s-Pending{color:#B7791F}.s-Confirmed{color:#2B6CB0}.s-Shipped{color:#A8235A}.s-Delivered{color:#2E7D4F}.s-Cancelled{color:#C0392B}
+.in.sm{padding:6px 8px;font-size:13px}
+table.otab td small,table.rmtab td small{display:block}
+table.otab td:first-child b{white-space:nowrap}
+tr.click{cursor:pointer}tr.click:hover td{background:#FFF7FA}
+.ocust{display:grid;gap:2px;padding:10px 14px;border-radius:12px;background:var(--bg);margin:8px 0 12px}
+.olog{margin:8px 0;padding-left:18px;font-size:13px;line-height:1.7;color:var(--muted)}
+.linkish{background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;text-decoration:underline dotted;white-space:nowrap}
+.rmintro{max-width:900px;margin:-4px 0 12px}
+.rmvia{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.cpcode{padding:8px 12px;border-radius:10px;background:#ECF8F1;margin:6px 0 10px}.cpcode b{font-family:ui-monospace,monospace;font-size:16px;letter-spacing:1px}
+table.rmtab input[type=date]{width:150px}
+@media(max-width:760px){table.rmtab input[type=date]{width:auto}}

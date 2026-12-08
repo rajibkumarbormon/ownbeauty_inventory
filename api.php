@@ -22,6 +22,7 @@ try {
   switch ($a) {
 
   case 'products': {   // every product with its quantity, prices and purchase price
+    require_once __DIR__ . '/orders.php';
     $inv = inv_docs('inv'); $out = [];
     foreach (inv_docs('products') as $id => $p) {
       $iv = $inv[$id] ?? [];
@@ -30,7 +31,8 @@ try {
         'img' => (string)($p['img'] ?? ''), 'reg' => max($o, $pp), 'disc' => $o > $pp ? $pp : null, 'qty' => (int)($p['stock'] ?? 0), 'sold' => (int)($p['sold'] ?? 0),
         'cost' => isset($iv['cost']) && $iv['cost'] !== '' ? (float)$iv['cost'] : null, 'bc' => (string)($iv['bc'] ?? ''), 'wsOut' => !empty($p['wsOut']),
         'wk' => (string)($iv['wk'] ?? ''), 'wauto' => !empty($iv['auto']), 'rej' => array_values((array)($iv['rej'] ?? [])),
-        'ws' => !empty($iv['wk']) && !empty($iv['ws']) ? $iv['ws'] : null];
+        'ws' => !empty($iv['wk']) && !empty($iv['ws']) ? $iv['ws'] : null,
+        'days' => !empty($iv['days']) ? (int)$iv['days'] : null, 'dguess' => inv_days_guess($p)];
     }
     usort($out, fn($x, $y) => strcasecmp($x['n'], $y['n']));
     inv_json(['products' => $out, 'low' => INV_LOW, 'shop' => SHOP_URL]);
@@ -126,6 +128,111 @@ try {
     inv_json(['ok' => true]);
   }
 
+  // ---- the shop's orders ----
+  case 'orders': {
+    require_once __DIR__ . '/orders.php';
+    $rm = []; foreach (inv_pdo()->query('SELECT oid, pid, due, status FROM inv_reminders') as $r) $rm[$r['oid']][$r['pid']] = ['due' => $r['due'], 'status' => $r['status']];
+    $out = [];
+    foreach (inv_orders() as $o) {
+      $out[] = ['doc' => $o['_doc'], 'id' => (string)$o['id'], 'date' => (string)($o['date'] ?? ''), 'status' => $o['status'], 'name' => (string)($o['name'] ?? ''), 'phone' => (string)($o['phone'] ?? ''),
+        'email' => (string)($o['email'] ?? ''), 'district' => (string)($o['district'] ?? ''), 'addr' => (string)($o['addr'] ?? ''), 'note' => (string)($o['note'] ?? ''),
+        'pay' => (string)($o['pay'] ?? 'cod'), 'trx' => (string)($o['trx'] ?? ''), 'paid' => !empty($o['paid']), 'coupon' => (string)($o['coupon'] ?? ''),
+        'sub' => (float)($o['sub'] ?? 0), 'ship' => (float)($o['ship'] ?? 0), 'disc' => (float)($o['disc'] ?? 0), 'total' => (float)($o['total'] ?? 0),
+        'items' => array_values(array_map(fn($i) => ['id' => (string)($i['id'] ?? ''), 'n' => (string)($i['n'] ?? ''), 'p' => (float)($i['p'] ?? 0), 'q' => (int)($i['q'] ?? 1), 'shade' => (string)($i['shade'] ?? ''),
+          'rm' => $rm[$o['id']][(string)($i['id'] ?? '')] ?? null], (array)($o['items'] ?? []))),
+        'history' => array_values(array_map(fn($h) => ['s' => (string)($h['s'] ?? ''), 'at' => (string)($h['at'] ?? ''), 'by' => (string)($h['by'] ?? '')], (array)($o['history'] ?? [])))];
+    }
+    inv_json(['orders' => $out, 'statuses' => INV_ORDER_STATUSES]);
+  }
+
+  case 'order_status': {   // as the shop's Orders page: stock out from "Confirmed", back in when cancelled, SMS to the customer as set in the shop
+    if (!$post) break;
+    require_once __DIR__ . '/orders.php';
+    try { [$before, $after, $warn] = inv_order_status($str($in['doc'] ?? '', 191), $str($in['id'] ?? '', 64), (string)($in['status'] ?? '')); }
+    catch (RuntimeException $e) { inv_json(['error' => $e->getMessage()], 409); }
+    if (($in['status'] ?? '') === 'Delivered') inv_rm_sync();
+    session_write_close();
+    inv_json_then(['ok' => true, 'warn' => $warn], function () use ($before, $after) { if (inv_shop_lib()) ob_after_orders($before, $after, true); });
+  }
+
+  // ---- re-order reminders ----
+  case 'rm_list': {
+    require_once __DIR__ . '/orders.php';
+    $sync = inv_rm_sync();
+    $rows = inv_pdo()->query("SELECT * FROM inv_reminders WHERE status IN ('wait','sent') OR created > " . (inv_now() - 400 * 86400000) . ' ORDER BY due')->fetchAll();
+    foreach ($rows as &$r) { foreach (['id', 'qty', 'delivered', 'days', 'sent_at', 'sent_n', 're_at', 'created'] as $k) $r[$k] = $r[$k] === null ? null : (int)$r[$k]; $r['re_total'] = (float)$r['re_total']; }
+    $sms = false; if (inv_shop_lib()) { $c = ob_sms_cfg(); $sms = !empty($c['on']) && ($c['key'] !== '' || $c['provider'] === 'custom'); }
+    inv_json(['reminders' => $rows, 'cfg' => inv_rm_cfg(), 'sync' => $sync, 'sms' => $sms, 'today' => gmdate('Y-m-d', time() + 6 * 3600)]);
+  }
+
+  case 'rm_cfg': {
+    if (!$post) break;
+    require_once __DIR__ . '/orders.php';
+    $c = inv_rm_cfg(); $n = (array)($in['cfg'] ?? []);
+    $c['before'] = max(0, min(60, (int)($n['before'] ?? $c['before'])));
+    $c['maxAge'] = max(30, min(730, (int)($n['maxAge'] ?? $c['maxAge'])));
+    $cp = (array)($n['coupon'] ?? []);
+    $c['coupon'] = ['on' => !empty($cp['on']), 'type' => in_array($cp['type'] ?? '', ['percent', 'flat', 'ship'], true) ? $cp['type'] : 'percent',
+      'value' => max(0, (float)($cp['value'] ?? 10)), 'min' => max(0, (float)($cp['min'] ?? 0)), 'days' => max(1, min(90, (int)($cp['days'] ?? 15)))];
+    if ($c['coupon']['type'] === 'percent' && $c['coupon']['value'] > 90) inv_json(['error' => 'A percent discount must be 90 or less.'], 422);
+    foreach (['tpl', 'tplNoCode'] as $k) { $t = $str($n[$k] ?? '', 500); if ($t === '') $t = INV_RM_DEFAULT[$k]; $c[$k] = $t; }
+    if (!str_contains($c['tpl'], '{code}')) inv_json(['error' => 'The message with a coupon must have {code} in it.'], 422);
+    inv_meta_set('inv_rm_cfg', json_encode($c, JSON_UNESCAPED_UNICODE));
+    inv_json(['ok' => true, 'cfg' => $c]);
+  }
+
+  case 'rm_edit': {   // change how long it lasts / the end date, a note, or close / open a reminder
+    if (!$post) break;
+    require_once __DIR__ . '/orders.php';
+    $id = (int)($in['id'] ?? 0); $s = inv_pdo()->prepare('SELECT * FROM inv_reminders WHERE id=?'); $s->execute([$id]); $r = $s->fetch(); $s->closeCursor();
+    if (!$r) inv_json(['error' => 'Reminder not found.'], 404);
+    $set = [];
+    if (isset($in['due'])) { $d = (string)$in['due']; if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $d)) inv_json(['error' => 'Choose a date.'], 422);
+      $set['due'] = $d; $set['days'] = max(1, (int)round((strtotime($d . ' 00:00:00 UTC') - ((int)$r['delivered'] / 1000 + 6 * 3600)) / 86400) + 1); }
+    elseif (isset($in['days'])) { $n = (int)$in['days']; if ($n < 1 || $n > 730) inv_json(['error' => 'Days must be between 1 and 730.'], 422);
+      $set['days'] = $n; $set['due'] = gmdate('Y-m-d', (int)($r['delivered'] / 1000) + 6 * 3600 + $n * 86400); }
+    if (isset($in['note'])) $set['note'] = $str($in['note']);
+    if (isset($in['status'])) { $st = (string)$in['status']; if (!in_array($st, ['wait', 'sent', 'closed', 'reordered'], true)) inv_json(['error' => 'bad status'], 400); $set['status'] = $st;
+      if ($st === 'closed' && $r['coupon'] !== '') inv_coupon_off($r['coupon']); }
+    if ($set) { $set['user'] = inv_user_label(); inv_pdo()->prepare('UPDATE inv_reminders SET ' . implode(', ', array_map(fn($k) => "$k=?", array_keys($set))) . ' WHERE id=?')->execute([...array_values($set), $id]); }
+    if (!empty($in['all']) && isset($set['days']) && $r['qty'] > 0) {   // remember it for the product too: next orders use this
+      $iv = inv_doc('inv', $r['pid']) ?? []; $iv['days'] = max(1, (int)round($set['days'] / max(1, (int)$r['qty']))); inv_doc_put('inv', $r['pid'], $iv);
+    }
+    inv_json(['ok' => true]);
+  }
+
+  case 'rm_msg': {   // the message for one reminder (makes its personal coupon when asked)
+    if (!$post) break;
+    require_once __DIR__ . '/orders.php';
+    $s = inv_pdo()->prepare('SELECT * FROM inv_reminders WHERE id=?'); $s->execute([(int)($in['id'] ?? 0)]); $r = $s->fetch(); $s->closeCursor();
+    if (!$r) inv_json(['error' => 'Reminder not found.'], 404);
+    inv_json(inv_rm_message($r, !empty($in['coupon'])));
+  }
+
+  case 'rm_send': {   // SMS through the shop's gateway, or mark as sent by WhatsApp / phone call
+    if (!$post) break;
+    require_once __DIR__ . '/orders.php';
+    $s = inv_pdo()->prepare('SELECT * FROM inv_reminders WHERE id=?'); $s->execute([(int)($in['id'] ?? 0)]); $r = $s->fetch(); $s->closeCursor();
+    if (!$r) inv_json(['error' => 'Reminder not found.'], 404);
+    $via = in_array($in['via'] ?? '', ['sms', 'whatsapp', 'call', 'other'], true) ? $in['via'] : 'other'; $msg = $str($in['msg'] ?? '', 600);
+    if ($via === 'sms') {
+      if ($msg === '') inv_json(['error' => 'Write the message.'], 422);
+      if (!inv_shop_lib()) inv_json(['error' => "The shop's SMS settings were not found."], 409);
+      [$ok, $info] = ob_sms_send($r['phone'], $msg, null, false, 'reorder', $r['oid']);
+      if (!$ok) inv_json(['error' => 'SMS not sent: ' . $info], 409);
+    }
+    inv_pdo()->prepare("UPDATE inv_reminders SET status=CASE WHEN status='reordered' THEN status ELSE 'sent' END, sent_at=?, sent_via=?, sent_n=sent_n+1, user=? WHERE id=?")->execute([inv_now(), $via, inv_user_label(), $r['id']]);
+    inv_json(['ok' => true]);
+  }
+
+  case 'pdays': {   // how many days one piece of a product lasts ('' = use the guess)
+    if (!$post) break;
+    $id = $str($in['id'] ?? '', 191); if (inv_doc('products', $id) === null) inv_json(['error' => 'Product not found.'], 404);
+    $iv = inv_doc('inv', $id) ?? []; $d = (int)($in['days'] ?? 0);
+    if ($d > 0) $iv['days'] = min(730, $d); else unset($iv['days']);
+    inv_doc_put('inv', $id, $iv); inv_json(['ok' => true]);
+  }
+
   case 'barcode': {   // give a product its barcode (or remove it)
     if (!$post) break;
     $id = $str($in['id'] ?? '', 191);
@@ -182,7 +289,7 @@ try {
   case 'move': {   // stock in, stock out, damaged, return, count correction for one product
     if (!$post) break;
     $id = $str($in['id'] ?? '', 191); $type = (string)($in['type'] ?? ''); $q = (int)($in['qty'] ?? 0); $note = $str($in['note'] ?? '');
-    if (!isset(INV_TYPES[$type]) || $type === 'purchase') inv_json(['error' => 'Choose what happened.'], 400);
+    if (!isset(INV_TYPES[$type]) || in_array($type, ['purchase', 'order', 'unorder'], true)) inv_json(['error' => 'Choose what happened.'], 400);
     if ($type === 'adjust' ? $q < 0 : $q <= 0) inv_json(['error' => 'Enter how many.'], 400);
     if ($type === 'damage' && $note === '') inv_json(['error' => 'Write why (for example: expired, broken bottle).'], 400);
     $cost = $num($in['cost'] ?? null);
@@ -246,7 +353,7 @@ try {
   }
 
   case 'purchase': {   // one purchase with its lines
-    $s = inv_pdo()->prepare('SELECT * FROM inv_purchases WHERE id=?'); $s->execute([(int)($_GET['id'] ?? 0)]); $r = $s->fetch();
+    $s = inv_pdo()->prepare('SELECT * FROM inv_purchases WHERE id=?'); $s->execute([(int)($_GET['id'] ?? 0)]); $r = $s->fetch(); $s->closeCursor();
     if (!$r) inv_json(['error' => 'not found'], 404);
     $r['items'] = json_decode($r['items'], true) ?: []; $r['total'] = (float)$r['total']; $r['paid'] = (float)$r['paid']; $r['id'] = (int)$r['id'];
     inv_json(['purchase' => $r]);
@@ -294,11 +401,14 @@ try {
     $moves = $q('SELECT type, SUM(qty) AS q, COUNT(*) AS n FROM inv_moves WHERE created>=? GROUP BY type', [$since])->fetchAll();
     $buy = $q('SELECT COALESCE(SUM(total),0) AS t, COUNT(*) AS n FROM inv_purchases WHERE day>=?', [date('Y-m-01')])->fetch();
     $due = (float)$q('SELECT COALESCE(SUM(total-paid),0) FROM inv_purchases')->fetchColumn();
+    require_once __DIR__ . '/orders.php'; inv_rm_sync(); $cfg = inv_rm_cfg(); $ost = [];
+    foreach (inv_orders() as $o) $ost[$o['status']] = ($ost[$o['status']] ?? 0) + 1;
+    $rmDue = (int)$q("SELECT COUNT(*) FROM inv_reminders WHERE status='wait' AND due<=?", [gmdate('Y-m-d', time() + 6 * 3600 + (int)$cfg['before'] * 86400)])->fetchColumn();
     $recent = $q('SELECT * FROM inv_moves ORDER BY created DESC, id DESC LIMIT 12')->fetchAll();
     $names = []; foreach ($recent as $r) $names[$r['pid']] = 1;
     if ($names) { $ids = array_keys($names); $s = $q('SELECT id, data FROM ob_docs WHERE col=\'products\' AND id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')', $ids); foreach ($s as $r) $names[$r['id']] = inv_name(json_decode($r['data'], true) ?: []); }
     foreach ($recent as &$r) { $r['name'] = is_string($names[$r['pid']] ?? null) ? $names[$r['pid']] : '(deleted product)'; foreach (['qty', 'qty_before', 'qty_after', 'created'] as $k) $r[$k] = (int)$r[$k]; }
-    inv_json(['month' => ['moves' => $moves, 'bought' => (float)$buy['t'], 'purchases' => (int)$buy['n']], 'due' => $due, 'recent' => $recent, 'types' => INV_TYPES]);
+    inv_json(['orders' => $ost, 'rmDue' => $rmDue, 'month' => ['moves' => $moves, 'bought' => (float)$buy['t'], 'purchases' => (int)$buy['n']], 'due' => $due, 'recent' => $recent, 'types' => INV_TYPES]);
   }
 
   case 'me':
