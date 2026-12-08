@@ -19,6 +19,16 @@ try {
   $num = fn($v) => is_numeric($v) ? (float)$v : null;
   $str = fn($v, $n = 250) => mb_substr(trim((string)$v), 0, $n);
 
+  // staff permissions (the owner sets them in Users): which actions need which access
+  $need = ['save' => ['stock'], 'barcode' => ['stock'], 'move' => ['stock'], 'moves' => ['stock', 'reports'], 'report' => ['reports'],
+    'wscfg' => ['wholesale'], 'wssync' => ['wholesale'], 'wsitems' => ['wholesale'], 'wssugg' => ['wholesale'], 'wslink' => ['wholesale'],
+    'orders' => ['orders'], 'order_status' => ['orders'], 'order_op' => ['orders'],
+    'crm_list' => ['customers'], 'crm_cfg' => ['customers'], 'crm_msg' => ['customers'], 'crm_send' => ['customers'],
+    'rm_list' => ['reorder'], 'rm_cfg' => ['reorder'], 'rm_edit' => ['reorder'], 'rm_msg' => ['reorder'], 'rm_send' => ['reorder'], 'pdays' => ['reorder', 'stock'],
+    'suppliers' => ['purchases'], 'supplier' => ['purchases'], 'supplier_del' => ['purchases'], 'purchases' => ['purchases'], 'purchase' => ['purchases'], 'purchase_new' => ['purchases'], 'purchase_paid' => ['purchases']];
+  if (isset($need[$a]) && !inv_can(...$need[$a])) inv_json(['error' => 'You do not have access to this. Ask the shop owner.'], 403);
+  if (str_starts_with($a, 'user') && !inv_is_owner()) inv_json(['error' => 'Only the shop owner can manage staff.'], 403);
+
   switch ($a) {
 
   case 'products': {   // every product with its quantity, prices and purchase price
@@ -35,6 +45,7 @@ try {
         'days' => !empty($iv['days']) ? (int)$iv['days'] : null, 'dguess' => inv_days_guess($p)];
     }
     usort($out, fn($x, $y) => strcasecmp($x['n'], $y['n']));
+    if (!inv_can('stock', 'purchases', 'reports')) foreach ($out as &$o) { $o['cost'] = null; $o['ws'] = null; } unset($o);
     inv_json(['products' => $out, 'low' => INV_LOW, 'shop' => SHOP_URL]);
   }
 
@@ -529,8 +540,45 @@ try {
     inv_json(['orders' => $ost, 'rmDue' => $rmDue, 'month' => ['moves' => $moves, 'bought' => (float)$buy['t'], 'purchases' => (int)$buy['n']], 'due' => $due, 'recent' => $recent, 'types' => INV_TYPES]);
   }
 
+  // ---- staff accounts (owner only): the same accounts and permissions as the shop admin ----
+  case 'users': {
+    $rows = inv_pdo()->query("SELECT id, role, name, email, phone, username, active, created FROM ob_users WHERE role IN ('owner','admin') ORDER BY CASE role WHEN 'owner' THEN 0 ELSE 1 END, id")->fetchAll();
+    $all = inv_perms_all();
+    $out = array_map(fn($r) => ['id' => (int)$r['id'], 'role' => $r['role'], 'name' => (string)$r['name'], 'email' => (string)$r['email'], 'phone' => (string)$r['phone'], 'username' => (string)$r['username'],
+      'active' => (int)$r['active'], 'created' => (int)$r['created'], 'perms' => inv_perms($r), 'me' => (int)$r['id'] === (int)$u['id']], $rows);
+    inv_json(['users' => $out, 'permList' => ['shop' => INV_SHOP_PERMS, 'inv' => INV_PERMS]]);
+  }
+  case 'user_add': {
+    if (!$post) break;
+    $name = $str($in['name'] ?? '', 80); $email = strtolower($str($in['email'] ?? '', 190)); $pw = (string)($in['password'] ?? '');
+    if ($name === '') inv_json(['error' => "Write the staff member's name."], 422);
+    if (!filter_var($email, FILTER_VALIDATE_EMAIL)) inv_json(['error' => 'A valid email address is needed: they log in with it and reset their password with it.'], 422);
+    if (strlen($pw) < 10) inv_json(['error' => 'The password needs at least 10 characters.'], 422);
+    $s = inv_pdo()->prepare('SELECT id FROM ob_users WHERE email=?'); $s->execute([$email]); $ex = $s->fetch(); $s->closeCursor();
+    if ($ex) inv_json(['error' => 'This email already has an account.'], 409);
+    inv_pdo()->prepare('INSERT INTO ob_users (role,name,email,pass,created) VALUES (?,?,?,?,?)')->execute(['admin', $name, $email, password_hash($pw, PASSWORD_DEFAULT), inv_now()]);
+    $s = inv_pdo()->prepare('SELECT id FROM ob_users WHERE email=?'); $s->execute([$email]); $id = (int)$s->fetchColumn(); $s->closeCursor();
+    inv_perms_save($id, $in['shop'] ?? [], $in['inv'] ?? []);
+    inv_mail($email, 'Your Own Beauty BD staff account', "Hello $name,\n\nYou now have a staff account at Own Beauty BD. Log in with this email address:\n\nInventory: " . inv_self_url() . "\nShop admin: " . rtrim(SHOP_URL, '/') . "/login.php\n\nThe password was set by the person who added you. If you forget it, use \"Forgot password?\" on the login page.\n\nOwn Beauty BD");
+    inv_json(['ok' => true]);
+  }
+  case 'user_perms': case 'user_active': case 'user_pass': case 'user_del': {
+    if (!$post) break;
+    $s = inv_pdo()->prepare('SELECT * FROM ob_users WHERE id=?'); $s->execute([(int)($in['id'] ?? 0)]); $t = $s->fetch(); $s->closeCursor();
+    if (!$t || !in_array($t['role'], ['owner', 'admin'], true)) inv_json(['error' => 'Account not found.'], 404);
+    if ($t['role'] === 'owner') inv_json(['error' => 'Owner accounts always have full access and cannot be changed here.'], 403);
+    if ((int)$t['id'] === (int)$u['id']) inv_json(['error' => 'You cannot change your own account here.'], 403);
+    if ($a === 'user_perms') { inv_perms_save((int)$t['id'], $in['shop'] ?? [], $in['inv'] ?? []); inv_json(['ok' => true, 'perms' => inv_perms($t)]); }
+    if ($a === 'user_active') { inv_pdo()->prepare('UPDATE ob_users SET active=? WHERE id=?')->execute([empty($in['active']) ? 0 : 1, $t['id']]); inv_json(['ok' => true]); }
+    if ($a === 'user_pass') { $pw = (string)($in['password'] ?? ''); if (strlen($pw) < 10) inv_json(['error' => 'The password needs at least 10 characters.'], 422);
+      inv_pdo()->prepare('UPDATE ob_users SET pass=?, reset_hash=NULL, reset_exp=NULL WHERE id=?')->execute([password_hash($pw, PASSWORD_DEFAULT), $t['id']]); inv_json(['ok' => true]); }
+    inv_pdo()->prepare('DELETE FROM ob_users WHERE id=?')->execute([$t['id']]);
+    $all = inv_perms_all(); unset($all[(string)$t['id']]); inv_meta_set('staff_perms', json_encode($all));
+    inv_json(['ok' => true]);
+  }
+
   case 'me':
-    inv_json_then(['user' => ['name' => inv_user_label(), 'role' => $u['role']], 'types' => INV_TYPES, 'low' => INV_LOW, 'shop' => SHOP_URL, 'version' => (string)(inv_meta_get('inv_version') ?? '')], function () { session_write_close(); require_once __DIR__ . '/wholesale.php'; ws_maybe_sync(); });
+    inv_json_then(['user' => ['name' => inv_user_label(), 'role' => $u['role']], 'perms' => inv_perms($u)['inv'], 'owner' => $u['role'] === 'owner', 'types' => INV_TYPES, 'low' => INV_LOW, 'shop' => SHOP_URL, 'version' => (string)(inv_meta_get('inv_version') ?? '')], function () { session_write_close(); require_once __DIR__ . '/wholesale.php'; ws_maybe_sync(); });
   }
   inv_json(['error' => 'unknown action'], 400);
 } catch (Throwable $e) {

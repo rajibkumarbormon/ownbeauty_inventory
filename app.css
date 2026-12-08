@@ -221,3 +221,14 @@ tr.sel td{background:#FFF2F6}
 .tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:99px;vertical-align:1px}.tag.vip{background:#FFF1C7;color:#8A5A00}.tag.sleep{background:#E8EEF8;color:#3B5B8C}
 table.ctab td small{display:block}
 .cpset{border:1px solid #EAD7E0;border-radius:12px;padding:10px 12px;margin:0 0 10px}.cpset legend{font-weight:700;font-size:13px;padding:0 6px}
+/* staff access */
+.permpre{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:14px 0 10px}
+.permgrid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.permgrid fieldset{border:1px solid var(--line,#EAD7DF);border-radius:12px;padding:10px 12px;margin:0;display:grid;gap:6px;align-content:start}
+.permgrid legend{font-weight:700;font-size:13px;padding:0 4px}
+.permgrid .chk{display:flex;gap:8px;align-items:center;font-size:14px;margin:0;font-weight:500}
+.permgrid .chk input{width:auto;margin:0}
+tr.off td{opacity:.55}
+ul.tips{margin:0;padding-left:18px;display:grid;gap:6px}
+@media (max-width:640px){.permgrid{grid-template-columns:1fr}}
+.side a[hidden]{display:none}

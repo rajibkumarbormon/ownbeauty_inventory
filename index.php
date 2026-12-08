@@ -33,6 +33,7 @@ $v = fn($f) => $f . '?v=' . @filemtime(__DIR__ . '/' . $f);
     <a href="#wholesale" data-r="wholesale"><span>⇄</span>Wholesale sync</a>
     <a href="#report" data-r="report"><span>▤</span>Reports</a>
     <a href="#history" data-r="history"><span>↻</span>Stock history</a>
+    <a href="#users" data-r="users" hidden><span>☻</span>Users &amp; access</a>
   </nav>
   <button type="button" class="scrim" data-act="nav" aria-label="Close menu" hidden></button>
   <main id="app" tabindex="-1"><p class="muted pad">Loading…</p></main>

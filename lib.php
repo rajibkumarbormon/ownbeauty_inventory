@@ -46,7 +46,7 @@ function inv_meta_set(string $k, string $v): void {
 /** The inventory's own tables. The shop's tables (ob_docs, ob_meta, ob_users) are only read and updated, never changed in shape. */
 function inv_schema(): void {
   static $done = false; if ($done) return; $done = true;
-  if (inv_meta_get('inv_schema') === INV_SCHEMA) return;
+  if (inv_meta_get('inv_schema') === INV_SCHEMA) { inv_main_admin(); return; }
   $pdo = inv_pdo();
   if (inv_mysql()) {
     $t = 'ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci';
@@ -63,7 +63,7 @@ function inv_schema(): void {
     $pdo->exec("CREATE TABLE IF NOT EXISTS inv_reminders (id INTEGER PRIMARY KEY AUTOINCREMENT, odoc TEXT NOT NULL, oid TEXT NOT NULL, pid TEXT NOT NULL, pname TEXT NOT NULL DEFAULT '', qty INTEGER NOT NULL DEFAULT 1, cname TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', delivered INTEGER NOT NULL, days INTEGER NOT NULL, due TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'wait', coupon TEXT NOT NULL DEFAULT '', sent_at INTEGER NULL, sent_via TEXT NOT NULL DEFAULT '', sent_n INTEGER NOT NULL DEFAULT 0, re_oid TEXT NOT NULL DEFAULT '', re_total REAL NOT NULL DEFAULT 0, re_at INTEGER NULL, note TEXT NOT NULL DEFAULT '', user TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, UNIQUE (oid, pid))");
     $pdo->exec("CREATE TABLE IF NOT EXISTS inv_offers (id INTEGER PRIMARY KEY AUTOINCREMENT, phone TEXT NOT NULL, cname TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, coupon TEXT NOT NULL DEFAULT '', via TEXT NOT NULL DEFAULT '', sent_at INTEGER NOT NULL, re_oid TEXT NOT NULL DEFAULT '', re_total REAL NOT NULL DEFAULT 0, re_at INTEGER NULL, user TEXT NOT NULL DEFAULT '')");
   }
-  inv_meta_set('inv_schema', INV_SCHEMA);
+  inv_meta_set('inv_schema', INV_SCHEMA); inv_main_admin();
 }
 /** The next number of a sequence kept in ob_meta 'seq_<name>' (the shop numbers its orders the same way: OB-2001, OB-2002 …). */
 function inv_next_seq(string $name, int $start): int {
@@ -163,6 +163,58 @@ function inv_set_barcode(string $pid, string $code): void {
   inv_doc_put('inv', $pid, $iv);
 }
 
+// ---------------- staff permissions (shared with the shop: ob_meta 'staff_perms') ----------------
+/** Same lists as the shop's lib.php: {"<user id>": {"shop": "all"|[keys], "inv": "all"|[keys]}}. No entry = full access; owners always full. */
+const INV_PERMS = ['orders' => 'Orders', 'customers' => 'Customers (VIP & win-back)', 'reorder' => 'Re-order reminders', 'stock' => 'Stock & prices, barcode scan',
+  'purchases' => 'Purchases & suppliers', 'wholesale' => 'Wholesale sync', 'reports' => 'Reports & stock history'];
+const INV_SHOP_PERMS = ['dashboard' => 'Dashboard & sales reports', 'orders' => 'Orders', 'coupons' => 'Coupons', 'sms' => 'SMS management',
+  'products' => 'Products, import & reviews', 'design' => 'Categories, home page & pages', 'customers' => 'Customers & messages', 'settings' => 'Store settings, chat & tracking'];
+const INV_MAIN_ADMIN = 'ownbeautybd@gmail.com';
+function inv_perms_all(): array { return json_decode((string)(inv_meta_get('staff_perms') ?? ''), true) ?: []; }
+function inv_perms(?array $u): array {
+  if (!$u || !in_array($u['role'] ?? '', ['owner', 'admin'], true)) return ['shop' => [], 'inv' => []];
+  $all = ['shop' => array_keys(INV_SHOP_PERMS), 'inv' => array_keys(INV_PERMS)];
+  if ($u['role'] === 'owner') return $all;
+  $p = inv_perms_all()[(string)$u['id']] ?? null; if (!is_array($p)) return $all;
+  foreach (['shop' => INV_SHOP_PERMS, 'inv' => INV_PERMS] as $site => $keys)
+    $all[$site] = ($p[$site] ?? 'all') === 'all' ? array_keys($keys) : array_values(array_intersect(array_keys($keys), (array)$p[$site]));
+  return $all;
+}
+function inv_can(string ...$k): bool { return (bool)array_intersect($k, inv_perms(inv_user())['inv']); }
+function inv_is_owner(): bool { $u = inv_user(); return $u && $u['role'] === 'owner'; }
+function inv_perms_save(int $id, $shop, $inv): void {
+  $clean = fn($v, $keys) => $v === 'all' ? 'all' : array_values(array_intersect(array_keys($keys), (array)$v));
+  $all = inv_perms_all(); $all[(string)$id] = ['shop' => $clean($shop, INV_SHOP_PERMS), 'inv' => $clean($inv, INV_PERMS)];
+  inv_meta_set('staff_perms', json_encode($all));
+}
+/** Once (shared flag with the shop): the main administrator email gets full owner access. */
+function inv_main_admin(): void {
+  if (inv_meta_get('main_admin_set') === INV_MAIN_ADMIN) return;
+  $pdo = inv_pdo(); $s = $pdo->prepare('SELECT * FROM ob_users WHERE email=?'); $s->execute([INV_MAIN_ADMIN]); $u = $s->fetch(); $s->closeCursor();
+  if ($u) $pdo->prepare("UPDATE ob_users SET role='owner', active=1 WHERE id=?")->execute([$u['id']]);
+  else {
+    $s = $pdo->query("SELECT id FROM ob_users WHERE role='owner' AND (email IS NULL OR email='') ORDER BY id LIMIT 1"); $o = $s->fetch(); $s->closeCursor();
+    if ($o) $pdo->prepare('UPDATE ob_users SET email=? WHERE id=?')->execute([INV_MAIN_ADMIN, $o['id']]);
+    else $pdo->prepare('INSERT INTO ob_users (role,name,email,pass,created) VALUES (?,?,?,?,?)')->execute(['owner', 'Own Beauty BD', INV_MAIN_ADMIN, password_hash(bin2hex(random_bytes(16)), PASSWORD_DEFAULT), inv_now()]);
+  }
+  inv_meta_set('main_admin_set', INV_MAIN_ADMIN);
+}
+function inv_mail(string $to, string $subject, string $text): bool {
+  $host = parse_url(SHOP_URL, PHP_URL_HOST) ?: 'localhost';
+  return @mail($to, '=?UTF-8?B?' . base64_encode($subject) . '?=', $text, "From: Own Beauty BD <noreply@$host>\r\nContent-Type: text/plain; charset=UTF-8\r\nMIME-Version: 1.0");
+}
+function inv_self_url(): string {
+  $https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
+  return ($https ? 'https' : 'http') . '://' . ($_SERVER['HTTP_HOST'] ?? 'inventory.ownbeauty.com.bd') . rtrim(dirname($_SERVER['SCRIPT_NAME'] ?? '/'), '/\\') . '/';
+}
+/** "Forgot password": a one-hour link by email (same reset columns as the shop's accounts). */
+function inv_send_reset(array $u): void {
+  if (empty($u['email'])) return;
+  $tok = bin2hex(random_bytes(24));
+  inv_pdo()->prepare('UPDATE ob_users SET reset_hash=?, reset_exp=? WHERE id=?')->execute([hash('sha256', $tok), time() + 3600, $u['id']]);
+  inv_mail($u['email'], 'Reset your Own Beauty Inventory password', "Hello " . ($u['name'] ?: '') . ",\n\nSomeone asked to reset the password of your Own Beauty BD staff account.\nOpen this link within 1 hour to choose a new password:\n\n" . inv_self_url() . "reset.php?t=$tok\n\nThe new password works on both the inventory and the shop admin.\nIf you didn't ask for this, ignore this email; your password stays the same.\n\nOwn Beauty BD");
+}
+
 // ---------------- sign in (the shop's owner and admin accounts) ----------------
 function inv_session(): void {
   if (session_status() === PHP_SESSION_ACTIVE) return;
@@ -176,7 +228,7 @@ function inv_user(): ?array {
   inv_session(); $u = null;
   if (empty($_SESSION['inv_uid'])) return null;
   $s = inv_pdo()->prepare('SELECT * FROM ob_users WHERE id=?'); $s->execute([(int)$_SESSION['inv_uid']]); $r = $s->fetch(); $s->closeCursor();
-  if (!$r || !$r['active'] || !in_array($r['role'], ['owner', 'admin'], true) || ($_SESSION['inv_pw'] ?? '') !== substr(hash('sha256', $r['pass']), 0, 16)) { unset($_SESSION['inv_uid']); return null; }
+  if (!$r || !$r['active'] || !in_array($r['role'], ['owner', 'admin'], true) || ($_SESSION['inv_pw'] ?? '') !== substr(hash('sha256', $r['pass']), 0, 16) || !inv_perms($r)['inv']) { unset($_SESSION['inv_uid']); return null; }
   return $u = $r;
 }
 function inv_user_label(): string { $u = inv_user(); return $u ? (string)($u['name'] ?: $u['username'] ?: $u['email'] ?: ('#' . $u['id'])) : 'system'; }
@@ -198,6 +250,7 @@ function inv_login(string $who, string $pass): string {
   foreach ($s->fetchAll() as $u) {
     if (!password_verify($pass, $u['pass'])) continue;
     if (!$u['active'] || !in_array($u['role'], ['owner', 'admin'], true)) return 'This account cannot open the inventory. Only the shop owner and admins can.';
+    if (!inv_perms($u)['inv']) return 'This account has no access to the inventory. Ask the shop owner.';
     session_regenerate_id(true);
     $_SESSION['inv_uid'] = (int)$u['id']; $_SESSION['inv_pw'] = substr(hash('sha256', $u['pass']), 0, 16);
     return '';

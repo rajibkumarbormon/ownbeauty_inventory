@@ -26,7 +26,11 @@ async function loadProducts(force) {
   S.products = d.products; S.low = d.low; S.shop = d.shop; S.byId = {};
   d.products.forEach(p => S.byId[p.id] = p);
 }
-async function loadMe() { const d = await api("me"); S.types = d.types; S.low = d.low; S.shop = d.shop; }
+async function loadMe() { const d = await api("me"); S.types = d.types; S.low = d.low; S.shop = d.shop; S.perms = d.perms || null; S.owner = !!d.owner; navPerms(); }
+/* staff permissions: which page needs which access (the owner sets them on the Users page) */
+const ROUTEPERM = { orders: "orders", order: "orders", "order-edit": "orders", customers: "customers", reorder: "reorder", stock: "stock", scan: "stock", purchases: "purchases", "purchase-new": "purchases", suppliers: "purchases", wholesale: "wholesale", report: "reports", history: ["reports", "stock"], users: "owner" };
+function canRoute(name) { const k = ROUTEPERM[name]; if (!k || !S.perms) return true; if (k === "owner") return S.owner; return [].concat(k).some(x => S.perms.includes(x)); }
+function navPerms() { $$(".side a[data-r]").forEach(a => a.hidden = !canRoute(a.dataset.r)); }
 
 /* ---------- small pieces ---------- */
 function toast(msg, bad) { const t = $("#toast"); t.textContent = msg; t.className = "toast" + (bad ? " bad" : ""); t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => t.hidden = true, bad ? 6000 : 3000); }
@@ -64,16 +68,17 @@ V.dashboard = async () => {
   const m = {}; d.month.moves.forEach(x => m[x.type] = { q: num(x.q), n: num(x.n) });
   const tile = (label, value, sub, href, cls = "") => `<a class="tile ${cls}" ${href ? `href="${href}"` : ""}><small>${label}</small><b>${value}</b>${sub ? `<span>${sub}</span>` : ""}</a>`;
   const go = view => `#stock?view=${view}`;
-  return `<div class="head"><h1>Dashboard</h1><div class="acts"><a class="btn" href="#purchase-new">+ New purchase</a><a class="btn ghost" href="#stock">Stock &amp; prices</a></div></div>
+  const cost = canRoute("stock") || canRoute("purchases") || canRoute("report");
+  return `<div class="head"><h1>Dashboard</h1><div class="acts">${canRoute("purchases") ? `<a class="btn" href="#purchase-new">+ New purchase</a>` : ""}${canRoute("stock") ? `<a class="btn ghost" href="#stock">Stock &amp; prices</a>` : canRoute("orders") ? `<a class="btn" href="#orders">Orders</a>` : ""}</div></div>
   <div class="tiles">
     ${tile("Products", S.products.length.toLocaleString("en-IN"), units.toLocaleString("en-IN") + " pieces in stock", "#stock")}
-    ${tile("Stock value (purchase price)", tk(atCost), noCost ? `${noCost} products have no purchase price` : "All products have a purchase price", noCost ? go("nocost") : "#stock")}
-    ${tile("Stock value (selling price)", tk(atSale), atCost ? "Expected profit " + tk(atSale - atCost) : "", "#stock")}
+    ${cost ? tile("Stock value (purchase price)", tk(atCost), noCost ? `${noCost} products have no purchase price` : "All products have a purchase price", noCost ? go("nocost") : "#stock") : ""}
+    ${tile("Stock value (selling price)", tk(atSale), cost && atCost ? "Expected profit " + tk(atSale - atCost) : "", "#stock")}
     ${tile("Low stock", low.length, `${S.low} or fewer left`, go("low"), low.length ? "warn" : "")}
     ${tile("Out of stock", out, "", go("out"), out ? "bad" : "")}
-    ${tile("Selling at a loss", loss, "Price below purchase price", go("loss"), loss ? "bad" : "")}
-    ${tile("Bought this month", tk(d.month.bought), d.month.purchases + " purchases", "#purchases")}
-    ${tile("Due to suppliers", tk(d.due), "Not paid yet", "#suppliers", d.due > 0 ? "warn" : "")}
+    ${cost ? tile("Selling at a loss", loss, "Price below purchase price", go("loss"), loss ? "bad" : "") : ""}
+    ${canRoute("purchases") ? tile("Bought this month", tk(d.month.bought), d.month.purchases + " purchases", "#purchases") : ""}
+    ${canRoute("purchases") ? tile("Due to suppliers", tk(d.due), "Not paid yet", "#suppliers", d.due > 0 ? "warn" : "") : ""}
     ${tile("New orders", d.orders.Pending || 0, `${d.orders.Confirmed || 0} to pack · ${d.orders.Shipped || 0} on the way`, "#orders?tab=Pending", d.orders.Pending ? "warn" : "")}
     ${tile("Re-order reminders", d.rmDue, "customers whose product is finishing", "#reorder", d.rmDue ? "warn" : "")}
   </div>
@@ -1042,7 +1047,7 @@ async function render(keepScroll) {
   $$(".side a").forEach(a => a.classList.toggle("on", a.dataset.r === ({ "purchase-new": "purchases", order: "orders", "order-edit": "orders" }[r.name] || r.name)));
   document.body.classList.remove("navopen"); $(".scrim").hidden = true; Scanner.stop();
   try {
-    const html = await V[r.name](r.params);
+    const html = canRoute(r.name) ? await V[r.name](r.params) : `<div class="panel pad"><h2>No access</h2><p class="muted">Your account cannot open this page. Ask the shop owner to give you access on the Users page.</p><a class="btn" href="#dashboard">Dashboard</a></div>`;
     if (n !== renderN) return;
     app.innerHTML = html;
     if (keepScroll) scrollTo(0, y); else if (!r.open) { scrollTo(0, 0); }
@@ -1178,5 +1183,63 @@ async function saveEdits() {
   } catch (e) { toast(e.message, true); }
   S.busy = false; rerender();
 }
+
+/* ---------- staff accounts (owner only) ---------- */
+const PM_PRE = { full: ["Full access", { shop: "all", inv: "all" }], orders: ["Order manager", { shop: ["dashboard", "orders", "customers"], inv: ["orders", "customers", "reorder"] }],
+  stock: ["Stock keeper", { shop: ["products"], inv: ["stock", "purchases", "wholesale", "reports"] }], marketing: ["Marketing", { shop: ["coupons", "sms", "design", "customers"], inv: ["customers", "reorder"] }],
+  content: ["Product & website editor", { shop: ["products", "design"], inv: [] }] };
+function permBox(cur) {
+  const L = S.permList, has = (site, k) => cur[site] === "all" || (cur[site] || []).includes(k);
+  return `<div class="permpre"><small class="muted">Quick choice:</small>${Object.entries(PM_PRE).map(([k, [l]]) => `<button type="button" class="btn sm ghost" data-pmpre="${k}">${l}</button>`).join("")}</div>
+  <div class="permgrid">${[["shop", "Shop admin (ownbeauty.com.bd)"], ["inv", "Inventory (this website)"]].map(([site, t]) => `<fieldset><legend>${t}</legend>${Object.entries(L[site]).map(([k, l]) => `<label class="chk"><input type="checkbox" data-pm="${site}|${k}" ${has(site, k) ? "checked" : ""}> ${esc(l)}</label>`).join("")}</fieldset>`).join("")}</div>`;
+}
+function permRead(root) { const o = { shop: [], inv: [] }; $$("[data-pm]", root).forEach(c => { const [site, k] = c.dataset.pm.split("|"); if (c.checked) o[site].push(k); }); return o; }
+function permSummary(p) { const L = S.permList, f = site => { const a = p[site] || [], n = Object.keys(L[site]).length; return a.length >= n ? "full access" : a.length ? a.map(k => L[site][k]).join(", ") : "no access"; }; return `<b>Shop:</b> ${esc(f("shop"))}<br><b>Inventory:</b> ${esc(f("inv"))}`; }
+V.users = async () => {
+  const d = await api("users"); S.staff = d.users; S.permList = d.permList;
+  return `<div class="head"><h1>Users &amp; access</h1><div class="acts"><button type="button" class="btn" data-uadd="1">+ Add staff</button></div></div>
+  <p class="muted">Staff log in with their email on both websites: here and at the shop admin (<b>/login.php</b>). Choose which pages each one can open. Owners always have full access. Anyone who forgets their password can use <b>Forgot password?</b> on the login page; a link comes to their email.</p>
+  <div class="panel tablewrap"><table><thead><tr><th>Name</th><th>Email</th><th>Access</th><th></th></tr></thead><tbody>${d.users.map(u => `<tr class="${u.active ? "" : "off"}">
+    <td data-l="Name"><b>${esc(u.name || u.username || "—")}</b> ${u.role === "owner" ? `<span class="pill">Owner</span>` : `<span class="pill st-Confirmed">Staff</span>`}${u.active ? "" : ` <span class="pill st-Cancelled">Turned off</span>`}${u.me ? ` <small class="muted">(you)</small>` : ""}</td>
+    <td data-l="Email">${esc(u.email || "no email yet")}</td>
+    <td data-l="Access"><small>${u.role === "owner" ? "Full access to both websites" : permSummary(u.perms)}</small></td>
+    <td class="rowacts">${u.role === "owner" || u.me ? "" : `<button type="button" class="btn sm" data-uperm="${u.id}">Access</button><button type="button" class="btn sm ghost" data-upass="${u.id}">Set password</button><button type="button" class="btn sm ghost" data-uact="${u.id}|${u.active ? 0 : 1}">${u.active ? "Turn off" : "Turn on"}</button><button type="button" class="btn sm ghost danger" data-udel="${u.id}">Delete</button>`}</td></tr>`).join("")}</tbody></table></div>
+  <div class="panel pad"><h3>What to give whom</h3><ul class="muted tips">
+    <li><b>Order manager</b>: confirms, packs and ships orders, talks to customers. Shop: Dashboard, Orders, Customers. Inventory: Orders, Customers, Re-order reminders.</li>
+    <li><b>Stock keeper</b>: counts stock and enters purchases. Shop: Products. Inventory: Stock, Purchases, Wholesale sync, Reports.</li>
+    <li><b>Marketing</b>: offers and SMS. Shop: Coupons, SMS, Home page, Customers. Inventory: Customers, Re-order reminders.</li>
+    <li><b>Product &amp; website editor</b>: adds products and edits the home page. Shop only.</li>
+    <li>Keep <b>Store settings</b>, <b>SMS management</b> and <b>Reports</b> (profit and purchase prices) for the people you trust most.</li></ul></div>`;
+};
+function userForm(id) {
+  const u = (S.staff || []).find(x => x.id === id);
+  modal(`<form data-form="${u ? "uperm" : "uadd"}"><h2>${u ? "Access for " + esc(u.name || u.email) : "Add staff"}</h2>${u ? `<input type="hidden" name="id" value="${u.id}">` : `
+    <label>Name<input class="in" name="name" required maxlength="80"></label>
+    <label>Email <small class="muted">they log in with it, and reset their password with it</small><input class="in" name="email" type="email" required></label>
+    <label>Password <small class="muted">10+ characters. Tell it to them; they can change it with Forgot password.</small><input class="in" name="password" required minlength="10" autocomplete="off"></label>`}
+    ${permBox(u ? u.perms : PM_PRE.orders[1])}
+    <div class="macts"><span class="grow"></span><button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn">${u ? "Save access" : "Add staff"}</button></div></form>`);
+}
+document.addEventListener("click", async e => {
+  const t = e.target.closest("button"); if (!t) return; const d = t.dataset;
+  try {
+    if (d.uadd) return userForm(0);
+    if (d.uperm) return userForm(+d.uperm);
+    if (d.pmpre) { const P = PM_PRE[d.pmpre][1]; $$("[data-pm]", t.closest("form")).forEach(c => { const [site, k] = c.dataset.pm.split("|"); c.checked = P[site] === "all" || P[site].includes(k); }); return; }
+    if (d.upass) { const pw = prompt("New password (10+ characters). Tell it to them:"); if (!pw) return; await api("user_pass", { id: +d.upass, password: pw }); return toast("Password changed"); }
+    if (d.uact) { const [id, on] = d.uact.split("|"); await api("user_active", { id: +id, active: on === "1" }); toast(on === "1" ? "Turned on" : "Turned off: they cannot log in now"); return rerender(); }
+    if (d.udel) { if (!confirm("Delete this staff account? They will not be able to log in to either website.")) return; await api("user_del", { id: +d.udel }); toast("Deleted"); return rerender(); }
+  } catch (err) { toast(err.message, true); }
+});
+document.addEventListener("submit", async e => {
+  const f = e.target; if (f.dataset.form !== "uadd" && f.dataset.form !== "uperm") return; e.preventDefault();
+  const p = permRead(f);
+  if (!p.shop.length && !p.inv.length) return toast("Tick at least one page.", true);
+  try {
+    if (f.dataset.form === "uadd") { await api("user_add", { name: f.elements.name.value.trim(), email: f.elements.email.value.trim(), password: f.elements.password.value, ...p }); toast("Staff added. An email with the login links was sent to them."); }
+    else { await api("user_perms", { id: +f.elements.id.value, ...p }); toast("Access saved. It works from their next page load."); }
+    closeModal(); rerender();
+  } catch (err) { toast(err.message, true); }
+});
 
 loadMe().catch(() => { }).finally(() => render());

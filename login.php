@@ -36,6 +36,6 @@ button{width:100%;margin-top:20px;padding:13px;border:0;border-radius:12px;backg
   <label for="u">Username, email or phone</label><input id="u" name="u" required autofocus autocomplete="username" value="<?= inv_h((string)($_POST['u'] ?? '')) ?>">
   <label for="p">Password</label><input id="p" name="p" type="password" required autocomplete="current-password">
   <button>Log in</button>
-  <p class="muted">Use the same account as the shop admin (owner or admin).</p>
+  <p class="muted" style="display:flex;justify-content:space-between;gap:8px"><a href="reset.php" style="color:#A8235A">Forgot password?</a><span>Same account as the shop admin.</span></p>
 </form>
 </body></html>
