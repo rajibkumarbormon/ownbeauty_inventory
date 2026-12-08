@@ -130,6 +130,18 @@ function inv_set_cost(string $pid, ?float $cost): void {
   inv_doc_put('inv', $pid, $iv);
 }
 
+/** Barcode of a product (kept with its purchase price, in the shop's private "inv" collection). '' removes it. One barcode = one product. */
+function inv_set_barcode(string $pid, string $code): void {
+  $code = trim(preg_replace('/\s+/', '', $code));
+  if ($code !== '' && !preg_match('/^[A-Za-z0-9\-._\/+]{3,64}$/', $code)) throw new RuntimeException("Barcode \"$code\" has letters that are not allowed.");
+  if ($code !== '') foreach (inv_docs('inv') as $id => $iv) if ((string)$id !== $pid && (string)($iv['bc'] ?? '') === $code) {
+    $o = inv_doc('products', (string)$id); throw new RuntimeException("Barcode $code already belongs to " . ($o ? inv_name($o) : $id) . '.');
+  }
+  $iv = inv_doc('inv', $pid) ?? [];
+  if ($code === '') unset($iv['bc']); else $iv['bc'] = $code;
+  inv_doc_put('inv', $pid, $iv);
+}
+
 // ---------------- sign in (the shop's owner and admin accounts) ----------------
 function inv_session(): void {
   if (session_status() === PHP_SESSION_ACTIVE) return;

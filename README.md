@@ -11,16 +11,20 @@ so quantities and prices changed here show on the shop at once, and the shop's o
 - **Purchases**: what you bought, from which supplier, at what price. Saving a purchase adds the quantities to stock and (optionally) sets the purchase prices. Payments and dues per purchase.
 - **Suppliers**: contact details, total bought, total due.
 - **Stock history**: every change, filter by kind, date or product.
+- **Scan barcode**: phone camera (or a USB/Bluetooth scanner) finds the product; fast modes add +1 stock in or −1 sold on every scan. Unknown barcodes are linked to a product once. Purchases can be filled by scanning too.
+- **Reports**: sales, profit, cost of goods, discounts, delivery, damaged stock and supplier purchases for any dates, sales per day (or month), products sold, CSV download. Sales are the shop's Confirmed, Shipped and Delivered orders; profit uses today's purchase prices.
+- **CSV upload**: change many purchase prices, prices, quantities or barcodes from a CSV (Excel → Save as CSV). Columns: `id`, `sku`, `barcode` or `name` to find the product, and any of `purchase_price`, `regular_price`, `discount_price`, `quantity`, `barcode`. Changes are shown first and saved with "Save changes". The "Download CSV" file has the same columns.
 
 ## Files
 - `index.php` the app page, `app.js` / `app.css` its code and look
 - `api.php` all reads and saves, `lib.php` database and login helpers
 - `login.php` log in (shop owner or admin accounts), `update.php` installs the newest version from GitHub
+- `vendor/zxing.min.js` barcode reader for browsers without one built in ([@zxing/library](https://github.com/zxing-js/library) 0.21.3, MIT)
 - `config.sample.php` only needed when the shop's settings are not found by themselves (see INSTALL-BANGLA.txt)
 - `test/seed.php` local testing with SQLite (never copied to the server by the updater)
 
 ## Database
-Reads and updates the shop's `ob_docs` (collections `products` and `inv`), `ob_meta` and `ob_users`, without changing their shape.
+Reads and updates the shop's `ob_docs` (collections `products` and `inv`; reads `orders` for reports; barcodes are kept in `inv` as `bc`), `ob_meta` and `ob_users`, without changing their shape.
 Adds its own tables: `inv_moves`, `inv_suppliers`, `inv_purchases` (made by themselves on first open).
 
 ## Local test

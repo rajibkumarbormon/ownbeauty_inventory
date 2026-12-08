@@ -88,7 +88,7 @@ V.dashboard = async () => {
 
 function stockList() {
   const F = S.f, q = F.q.trim().toLowerCase();
-  let L = S.products.filter(p => (!q || (p.n + " " + p.b + " " + p.sku + " " + p.id).toLowerCase().includes(q)) && (!F.cat || p.c === F.cat));
+  let L = S.products.filter(p => (!q || (p.n + " " + p.b + " " + p.sku + " " + p.bc + " " + p.id).toLowerCase().includes(q)) && (!F.cat || p.c === F.cat));
   const test = { low: v => num(v.qty) > 0 && num(v.qty) <= S.low, out: v => num(v.qty) <= 0, nocost: v => v.c == null, loss: v => v.c != null && v.profit < 0, thin: v => v.c != null && v.profit >= 0 && v.margin < 15, edited: (v, p) => !!S.ed[p.id] }[F.view];
   if (test) L = L.filter(p => test(vals(p), p));
   const sorts = { name: (a, b) => a.n.localeCompare(b.n), qty: (a, b) => num(vals(a).qty) - num(vals(b).qty), qtyd: (a, b) => num(vals(b).qty) - num(vals(a).qty), margin: (a, b) => (vals(a).margin ?? 1e9) - (vals(b).margin ?? 1e9), value: (a, b) => num(vals(b).qty) * (vals(b).c ?? 0) - num(vals(a).qty) * (vals(a).c ?? 0), sold: (a, b) => b.sold - a.sold };
@@ -107,15 +107,15 @@ V.stock = async params => {
     const v = vals(p), [sc, st] = qtyState(num(v.qty));
     return `<tr class="${S.ed[p.id] ? "edited" : ""}" data-row="${esc(p.id)}">
       <td class="pic">${img(p)}</td>
-      <td class="name"><b>${esc(p.n)}</b><small class="muted">${esc(p.c)}${p.sku ? " · SKU " + esc(p.sku) : ""}${p.wsOut ? ` · <span class="st out">Out at wholesale</span>` : ""}</small></td>
+      <td class="name"><b>${esc(p.n)}</b><small class="muted">${esc(p.c)}${p.sku ? " · SKU " + esc(p.sku) : ""}${(S.ed[p.id] && "bc" in S.ed[p.id] ? S.ed[p.id].bc : p.bc) ? " · ▥ " + esc(S.ed[p.id] && "bc" in S.ed[p.id] ? S.ed[p.id].bc || "(remove)" : p.bc) : ""}${p.wsOut ? ` · <span class="st out">Out at wholesale</span>` : ""}</small></td>
       <td data-l="Purchase">${inp(p.id, "cost", v.cost, "৳ cost", "Purchase price of " + p.n)}</td>
       <td data-l="Regular">${inp(p.id, "reg", v.reg, "৳ price", "Regular price of " + p.n)}</td>
       <td data-l="Discount">${inp(p.id, "disc", v.disc, "none", "Discount price of " + p.n)}<small class="bad-note" ${v.bad ? "" : "hidden"}>Must be less than regular</small></td>
       <td data-l="Qty">${inp(p.id, "qty", v.qty, "0", "Quantity of " + p.n)}<small class="st ${sc}">${st}</small></td>
       <td data-l="Profit" class="profit">${profitHtml(v)}</td>
-      <td class="rowacts"><button type="button" class="btn sm" data-move="${esc(p.id)}" data-type="in" title="Stock in">+ In</button><button type="button" class="btn sm ghost" data-move="${esc(p.id)}" data-type="out" title="Stock out">− Out</button><a class="btn sm ghost" href="#history?pid=${encodeURIComponent(p.id)}" title="History">↻</a></td></tr>`;
+      <td class="rowacts"><button type="button" class="btn sm" data-move="${esc(p.id)}" data-type="in" title="Stock in">+ In</button><button type="button" class="btn sm ghost" data-move="${esc(p.id)}" data-type="out" title="Stock out">− Out</button><button type="button" class="btn sm ghost" data-bc="${esc(p.id)}" title="Barcode" aria-label="Barcode">▥</button><a class="btn sm ghost" href="#history?pid=${encodeURIComponent(p.id)}" title="History" aria-label="History">↻</a></td></tr>`;
   }).join("");
-  return `<div class="head"><h1>Stock &amp; prices</h1><div class="acts"><button type="button" class="btn ghost" data-act="csv">Download CSV</button></div></div>
+  return `<div class="head"><h1>Stock &amp; prices</h1><div class="acts"><a class="btn" href="#scan">📷 Scan</a><label class="btn ghost" title="Change many prices, quantities or barcodes from a CSV file (Excel: Save as CSV)">Upload CSV<input type="file" accept=".csv,text/csv" data-csvup hidden></label><button type="button" class="btn ghost" data-act="csv">Download CSV</button></div></div>
   <div class="filters"><input class="in" type="search" placeholder="Search name, brand, SKU…" value="${esc(F.q)}" data-f="q" aria-label="Search products">
     <select class="in" data-f="cat" aria-label="Category"><option value="">All categories</option>${cats.map(c => `<option ${c === F.cat ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
     <select class="in" data-f="sort" aria-label="Sort">${[["name", "Name A–Z"], ["qty", "Quantity: lowest first"], ["qtyd", "Quantity: highest first"], ["margin", "Profit %: lowest first"], ["value", "Stock value: highest first"], ["sold", "Best sellers"]].map(([k, l]) => `<option value="${k}" ${F.sort === k ? "selected" : ""}>${l}</option>`).join("")}</select></div>
@@ -187,7 +187,7 @@ V["purchase-new"] = async params => {
       <label>Supplier's invoice no.<input class="in" name="ref" maxlength="80" placeholder="optional"></label></div>
     <datalist id="plist">${S.products.map(p => `<option value="${esc(p.n)} · ${esc(p.id)}"></option>`).join("")}</datalist>
     <table class="lines"><thead><tr><th>Product</th><th>Quantity</th><th>Purchase price / piece</th><th>Line total</th><th></th></tr></thead><tbody id="lines">${S.pl.map((l, i) => lineRow(l, i)).join("")}</tbody></table>
-    <button type="button" class="btn ghost sm" data-act="addline">+ Add line</button>
+    <button type="button" class="btn ghost sm" data-act="addline">+ Add line</button> <button type="button" class="btn ghost sm" data-act="plscan">📷 Scan products</button>
     <div class="fgrid tot"><label>Note<input class="in" name="note" maxlength="250" placeholder="optional"></label>
       <label>Paid now (৳)<input class="in num" type="number" min="0" step="any" name="paid" value="0"></label>
       <div class="sumbox"><small>Total</small><b id="ptotal">${tk2(plTotal())}</b></div></div>
@@ -230,9 +230,193 @@ function moveForm(pid, type) {
 
 function csv() {
   const q = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
-  const rows = [["id", "sku", "brand", "category", "name", "purchase_price", "regular_price", "discount_price", "quantity", "stock_value_at_cost", "sold"].join(",")]
-    .concat(stockList().map(p => { const v = vals(p); return [p.id, p.sku, p.b, p.c, p.n, v.cost, v.reg, v.disc, v.qty, v.c == null ? "" : Math.round(v.c * Math.max(0, num(v.qty))), p.sold].map(q).join(","); }));
+  const rows = [["id", "sku", "barcode", "brand", "category", "name", "purchase_price", "regular_price", "discount_price", "quantity", "stock_value_at_cost", "sold"].join(",")]
+    .concat(stockList().map(p => { const v = vals(p); return [p.id, p.sku, p.bc, p.b, p.c, p.n, v.cost, v.reg, v.disc, v.qty, v.c == null ? "" : Math.round(v.c * Math.max(0, num(v.qty))), p.sold].map(q).join(","); }));
   const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(["﻿" + rows.join("\n")], { type: "text/csv" })); a.download = `inventory-${today()}.csv`; a.click();
+}
+
+/* ---------- barcode scanner (camera) ----------
+   Uses the browser's own barcode reader where there is one (Chrome on Android), otherwise the ZXing library (iPhone, others),
+   loaded only when the camera is opened. USB / Bluetooth scanners type the code like a keyboard: the code boxes take them too. */
+const Scanner = {
+  async open(onCode, title) {
+    this.stop(); this.onCode = onCode; this.last = ""; this.lastAt = 0;
+    const box = document.createElement("div"); box.className = "scanbox"; box.id = "scanbox";
+    box.innerHTML = `<div class="scanhead"><b>${esc(title || "Scan a barcode")}</b><button type="button" class="btn sm ghost" data-act="scanclose">Close</button></div><div class="scanvid"><video playsinline muted></video><span class="scanline"></span></div><p class="muted sm" id="scanmsg">Starting the camera…</p>`;
+    document.body.appendChild(box);
+    const video = $("video", box), msg = $("#scanmsg");
+    try {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error("This browser cannot use the camera here. Open the inventory with https in Chrome or Safari.");
+      if ("BarcodeDetector" in window) {
+        const fm = await BarcodeDetector.getSupportedFormats(); const det = new BarcodeDetector({ formats: fm.length ? fm : undefined });
+        this.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false });
+        video.srcObject = this.stream; await video.play(); msg.textContent = "Hold the barcode inside the frame.";
+        const tick = async () => { if (!this.stream) return; try { const r = await det.detect(video); if (r[0]) this.hit(r[0].rawValue); } catch (e) { } this.raf = setTimeout(tick, 120); };
+        tick();
+      } else {
+        await new Promise((ok, bad) => { if (window.ZXing) return ok(); const s = document.createElement("script"); s.src = "vendor/zxing.min.js"; s.onload = ok; s.onerror = () => bad(new Error("Could not load the barcode reader.")); document.head.appendChild(s); });
+        this.zx = new ZXing.BrowserMultiFormatReader(); msg.textContent = "Hold the barcode inside the frame.";
+        await this.zx.decodeFromConstraints({ video: { facingMode: "environment" } }, video, r => { if (r) this.hit(r.getText()); });
+      }
+    } catch (e) { msg.textContent = e.name === "NotAllowedError" ? "Camera permission was refused. Allow the camera for this site in the browser settings, or type the code instead." : (e.message || "Could not start the camera."); }
+  },
+  hit(code) {
+    code = String(code || "").trim(); const now = Date.now();
+    if (!code || (code === this.last && now - this.lastAt < 2500)) return;   // the same code again within 2.5 s is the same scan
+    this.last = code; this.lastAt = now;
+    if (navigator.vibrate) navigator.vibrate(60);
+    try { const a = new (window.AudioContext || window.webkitAudioContext)(), o = a.createOscillator(); o.frequency.value = 1200; o.connect(a.destination); o.start(); o.stop(a.currentTime + .08); } catch (e) { }
+    this.onCode && this.onCode(code);
+  },
+  stop() {
+    clearTimeout(this.raf); if (this.stream) { this.stream.getTracks().forEach(t => t.stop()); this.stream = null; }
+    if (this.zx) { try { this.zx.reset(); } catch (e) { } this.zx = null; }
+    const b = $("#scanbox"); if (b) b.remove();
+  }
+};
+function byCode(code) {
+  const c = String(code).trim().toLowerCase(); if (!c) return null;
+  return S.products.find(p => p.bc && p.bc.toLowerCase() === c) || S.products.find(p => p.sku && String(p.sku).toLowerCase() === c) || S.byId[code] || null;
+}
+
+/* ---------- Scan page: scan, see the product, change its stock ---------- */
+S.sc = S.sc || { mode: "show", code: "", log: [] };
+V.scan = async () => {
+  await loadProducts(); if (!Object.keys(S.types).length) await loadMe();
+  const C = S.sc, p = C.code ? byCode(C.code) : null;
+  const modes = [["show", "Just show the product"], ["in", "Each scan: +1 stock in"], ["sale", "Each scan: −1 sold (offline)"]];
+  let card = "";
+  if (C.code && p) {
+    const [sc, st] = qtyState(p.qty);
+    card = `<div class="panel scard"><span class="pic big">${img(p)}</span><div class="grow"><h2>${esc(p.n)}</h2><p class="muted">${esc(p.c)} · Barcode ${esc(p.bc || C.code)}</p>
+      <p class="qbig"><b>${p.qty}</b> in stock <span class="st ${sc}">${st}</span></p><p class="muted sm">Price ${tk2(p.disc ?? p.reg)}${p.cost != null ? " · Purchase " + tk2(p.cost) : ""}</p>
+      <div class="acts left"><button type="button" class="btn" data-quick="in">+1 Stock in</button><button type="button" class="btn ghost" data-quick="sale">−1 Sold</button><button type="button" class="btn ghost" data-move="${esc(p.id)}" data-type="in">More…</button><a class="btn ghost" href="#history?pid=${encodeURIComponent(p.id)}">History</a></div></div></div>`;
+  } else if (C.code) {
+    card = `<div class="panel"><h2>Barcode ${esc(C.code)} is not linked yet</h2><p class="muted">Choose the product this barcode belongs to. Next time it is found at once.</p>
+      <form data-form="link" class="linkrow"><input type="hidden" name="code" value="${esc(C.code)}"><input class="in grow" list="plist" name="p" placeholder="Type the product name…" required aria-label="Product"><button class="btn">Link barcode</button></form>
+      <datalist id="plist">${S.products.map(p => `<option value="${esc(p.n)} · ${esc(p.id)}"></option>`).join("")}</datalist></div>`;
+  }
+  return `<div class="head"><h1>Scan</h1></div>
+  <div class="panel scanpanel"><button type="button" class="btn big" data-act="scan">📷 Scan with camera</button>
+    <form data-form="code" class="linkrow"><input class="in grow" name="code" placeholder="…or type the barcode / use a USB scanner" autocomplete="off" aria-label="Barcode" autofocus><button class="btn ghost">Find</button></form>
+    <div class="chips">${modes.map(([k, l]) => `<button type="button" class="chip ${C.mode === k ? "on" : ""}" data-scmode="${k}">${l}</button>`).join("")}</div>
+    ${C.mode !== "show" ? `<p class="muted sm">Fast mode: every scan saves at once. Good for counting a delivery or selling in the shop.</p>` : ""}</div>
+  ${card}
+  ${C.log.length ? `<section class="panel"><div class="ph"><h2>This session</h2><button type="button" class="btn sm ghost" data-act="sclear">Clear</button></div><ul class="list">${C.log.slice(0, 30).map(l => `<li><span class="grow"><b>${esc(l.n)}</b><small class="muted">${esc(l.what)}</small></span><b class="chg ${l.d < 0 ? "neg" : "pos"}">${l.d ? signed(l.d) : ""}</b><span class="muted sm">→ ${l.after}</span></li>`).join("")}</ul></section>` : ""}`;
+};
+async function scanned(code) {
+  await loadProducts(); const C = S.sc; C.code = code; const p = byCode(code);
+  if (p && C.mode !== "show") await quickMove(p, C.mode);
+  else if (route().name === "scan") rerender();
+  if (p && C.mode === "show") Scanner.stop();
+  if (!p) { Scanner.stop(); toast(`Barcode ${code} is not linked to a product yet`, true); }
+}
+async function quickMove(p, type) {
+  try {
+    const r = await api("move", { id: p.id, type, qty: 1, note: "Scanned" });
+    p.qty = r.after; S.sc.log.unshift({ n: p.n, what: typeLabel(type), d: type === "in" ? 1 : -1, after: r.after });
+    toast(`${p.n}: ${r.before} → ${r.after}`);
+  } catch (e) { toast(e.message, true); }
+  if (route().name === "scan") rerender();
+}
+function barcodeForm(pid) {
+  const p = S.byId[pid]; if (!p) return;
+  modal(`<form data-form="barcode"><h2>Barcode</h2><p class="muted">${esc(p.n)}</p><input type="hidden" name="id" value="${esc(pid)}">
+    <label>Barcode number<span class="linkrow"><input class="in grow" name="code" value="${esc(p.bc)}" placeholder="Scan or type" autocomplete="off"><button type="button" class="btn ghost" data-act="scanbc">📷 Scan</button></span></label>
+    <p class="muted sm">The number printed under the lines on the pack. Leave empty to remove it.</p>
+    <div class="macts"><span class="grow"></span><button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn">Save</button></div></form>`);
+}
+
+/* ---------- Reports ---------- */
+const RP = [["month", "This month"], ["last", "Last month"], ["d30", "Last 30 days"], ["year", "This year"], ["custom", "Choose dates"]];
+S.rp = S.rp || { p: "month", from: "", to: "" };
+function rpRange() {
+  const R = S.rp, d = new Date(), f = x => new Date(x - x.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+  if (R.p === "last") return [f(new Date(d.getFullYear(), d.getMonth() - 1, 1)), f(new Date(d.getFullYear(), d.getMonth(), 0))];
+  if (R.p === "d30") return [f(new Date(d - 29 * 864e5)), f(d)];
+  if (R.p === "year") return [f(new Date(d.getFullYear(), 0, 1)), f(d)];
+  if (R.p === "custom" && R.from && R.to) return [R.from, R.to];
+  return [f(new Date(d.getFullYear(), d.getMonth(), 1)), f(d)];
+}
+V.report = async () => {
+  const [from, to] = rpRange(), d = await api("report", null, { from, to }); S.rpd = d;
+  const k = d.kpi, st = d.status, margin = k.goods - k.nocost > 0 ? k.profit / (k.goods - k.nocost - k.disc * ((k.goods - k.nocost) / (k.goods || 1))) * 100 : null;
+  const tile = (l, v, sub, cls = "") => `<div class="tile ${cls}"><small>${l}</small><b>${v}</b>${sub ? `<span>${sub}</span>` : ""}</div>`;
+  const pend = st.Pending ? st.Pending.n : 0, canc = st.Cancelled ? st.Cancelled.n : 0;
+  return `<div class="head"><h1>Reports</h1><div class="acts"><button type="button" class="btn ghost" data-act="rpcsv">Download CSV</button></div></div>
+  <div class="filters"><div class="chips" style="margin:0">${RP.map(([x, l]) => `<button type="button" class="chip ${S.rp.p === x ? "on" : ""}" data-rp="${x}">${l}</button>`).join("")}</div>
+    ${S.rp.p === "custom" ? `<label class="lbl">From <input class="in" type="date" data-rpd="from" value="${esc(S.rp.from || from)}"></label><label class="lbl">To <input class="in" type="date" data-rpd="to" value="${esc(S.rp.to || to)}"></label>` : ""}</div>
+  <p class="muted sm">${esc(fmtDay(d.from))} – ${esc(fmtDay(d.to))}. Sales are shop orders that are Confirmed, Shipped or Delivered.</p>
+  <div class="tiles">
+    ${tile("Sales", tk(k.goods - k.disc), `${k.orders} orders · ${k.units} pieces`)}
+    ${tile("Profit", tk(k.profit), margin == null ? "Add purchase prices to see profit" : margin.toFixed(0) + "% of sales", k.profit < 0 ? "bad" : "good")}
+    ${tile("Cost of goods sold", tk(k.cogs), k.nocost ? `${tk(k.nocost)} of sales have no purchase price` : "At today's purchase prices", k.nocost ? "warn" : "")}
+    ${tile("Bought from suppliers", tk(d.purchases.total), `${d.purchases.n} purchases · ${tk(d.purchases.total - d.purchases.paid)} not paid`)}
+    ${tile("Delivery charges", tk(k.ship), "Collected from customers")}
+    ${tile("Discounts given", tk(k.disc), "Coupons and offers")}
+    ${tile("Damaged / expired", tk(d.moves.damage.value), d.moves.damage.qty + " pieces", d.moves.damage.qty ? "warn" : "")}
+    ${tile("Waiting / cancelled", `${pend} / ${canc}`, "Pending and cancelled orders (not counted)")}
+  </div>
+  <section class="panel"><div class="ph"><h2>${d.days.length > 62 ? "Sales per month" : "Sales per day"}</h2><span class="muted sm">Sales after discounts, delivery not included</span></div>${dayChart(d.days)}</section>
+  <section class="panel tablewrap" style="margin-top:16px"><div class="ph pad0"><h2>Products sold</h2><span class="muted sm">${d.items.length} products</span></div>
+    ${d.items.length ? `<table><thead><tr><th>Product</th><th>Sold</th><th>Sales</th><th>Cost</th><th>Profit</th></tr></thead><tbody>${d.items.slice(0, 100).map(i => `<tr><td data-l="Product"><a href="#history?pid=${encodeURIComponent(i.id)}">${esc(i.n)}</a></td><td data-l="Sold">${i.qty}</td><td data-l="Sales">${tk(i.sales)}</td><td data-l="Cost">${i.nocost ? `<span class="muted">No purchase price</span>` : tk(i.cost)}</td><td data-l="Profit">${i.profit == null ? "—" : `<b class="${i.profit < 0 ? "neg" : "pos"}">${tk(i.profit)}</b>`}</td></tr>`).join("")}</tbody></table>` : `<p class="muted pad">No sales in these dates.</p>`}</section>
+  <section class="panel" style="margin-top:16px"><h2>Orders by status</h2><table class="small"><tbody>${["Pending", "Confirmed", "Shipped", "Delivered", "Cancelled"].map(s => `<tr><td>${s}</td><td>${st[s] ? st[s].n : 0}</td><td>${tk(st[s] ? st[s].total : 0)}</td></tr>`).join("")}</tbody></table></section>`;
+};
+const fmtDay = s => new Date(s + "T00:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+function dayChart(days) {
+  const monthly = days.length > 62;   // long ranges: one bar per month, so the bars stay readable
+  if (monthly) { const m = {}; days.forEach(x => { const k = x.day.slice(0, 7); const t = m[k] || (m[k] = { day: k + "-01", sales: 0, orders: 0, profit: 0, month: true }); t.sales += x.sales; t.orders += x.orders; t.profit += x.profit; }); days = Object.values(m); }
+  const lbl = x => x.month ? new Date(x.day + "T00:00:00").toLocaleDateString("en-GB", { month: "short", year: "numeric" }) : fmtDay(x.day);
+  const max = Math.max(...days.map(x => x.sales), 0);
+  if (!max) return `<p class="muted">No sales in these dates.</p>`;
+  const n = days.length, W = 900, H = 220, L = 48, B = 26, T = 10, slot = (W - L) / n, bw = Math.min(24, Math.max(2, slot - 2));
+  const step = niceStep(max), top = Math.ceil(max / step) * step, y = v => T + (H - T - B) * (1 - v / top);
+  const ticks = []; for (let v = 0; v <= top; v += step) ticks.push(v);
+  const every = Math.ceil(n / 10);
+  const bars = days.map((x, i) => { const cx = L + slot * i + slot / 2, h = (H - T - B) * x.sales / top, x0 = cx - bw / 2, y0 = H - B - h, r = Math.min(4, bw / 2, h);
+    const path = h > 0 ? `M${x0},${H - B}V${y0 + r}Q${x0},${y0} ${x0 + r},${y0}H${x0 + bw - r}Q${x0 + bw},${y0} ${x0 + bw},${y0 + r}V${H - B}Z` : "";
+    return `<g class="bar" tabindex="0" data-tip="${esc(lbl(x))}: ${tk(x.sales)} · ${x.orders} order${x.orders === 1 ? "" : "s"} · profit ${tk(x.profit)}"><rect x="${L + slot * i}" y="${T}" width="${slot}" height="${H - T - B}" fill="transparent"/>${path ? `<path d="${path}"/>` : ""}</g>
+      ${i % every === 0 ? `<text x="${cx}" y="${H - 8}" text-anchor="middle">${new Date(x.day + "T00:00:00").toLocaleDateString("en-GB", x.month ? { month: "short" } : { day: "numeric", month: "short" })}</text>` : ""}`; }).join("");
+  return `<div class="chart"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Sales per day">${ticks.map(v => `<line x1="${L}" x2="${W}" y1="${y(v)}" y2="${y(v)}"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v >= 1e5 ? Math.round(v / 1e3) + "K" : v.toLocaleString("en-IN")}</text>`).join("")}${bars}</svg><div class="tip" hidden></div></div>
+  <details class="sm"><summary>Show as a table</summary><table class="small"><tbody>${days.filter(x => x.orders).map(x => `<tr><td>${lbl(x)}</td><td>${x.orders} orders</td><td>${tk(x.sales)}</td><td>profit ${tk(x.profit)}</td></tr>`).join("")}</tbody></table></details>`;
+}
+function niceStep(max) { const raw = max / 4, p = Math.pow(10, Math.floor(Math.log10(raw))), m = raw / p; return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * p; }
+function rpCsv() {
+  const d = S.rpd; if (!d) return; const q = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const rows = [["product_id", "product", "quantity_sold", "sales", "cost", "profit"].join(",")].concat(d.items.map(i => [i.id, i.n, i.qty, i.sales, i.nocost ? "" : i.cost, i.profit ?? ""].map(q).join(",")));
+  dl(rows, `sales-report-${d.from}-to-${d.to}.csv`);
+}
+function dl(rows, name) { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(["﻿" + rows.join("\n")], { type: "text/csv" })); a.download = name; a.click(); }
+
+/* ---------- CSV upload: many prices / quantities / barcodes at once (checked on screen, then saved with "Save changes") ---------- */
+function csvParse(t) {
+  const rows = []; let row = [], f = "", q = false; t = String(t).replace(/^﻿/, "");
+  for (let i = 0; i < t.length; i++) { const c = t[i];
+    if (q) { if (c === '"') { if (t[i + 1] === '"') { f += '"'; i++; } else q = false; } else f += c; }
+    else if (c === '"') q = true; else if (c === "," || c === ";" || c === "\t") { row.push(f); f = ""; }
+    else if (c === "\n" || c === "\r") { if (c === "\r" && t[i + 1] === "\n") i++; row.push(f); f = ""; if (row.some(x => x.trim() !== "")) rows.push(row); row = []; } else f += c; }
+  row.push(f); if (row.some(x => x.trim() !== "")) rows.push(row); return rows;
+}
+async function csvUpload(file) {
+  await loadProducts();
+  const rows = csvParse(await file.text()); if (rows.length < 2) return toast("The file is empty", true);
+  const h = rows[0].map(x => x.trim().toLowerCase().replace(/[\s-]+/g, "_")), col = (...n) => { for (const x of n) { const i = h.indexOf(x); if (i >= 0) return i; } return -1; };
+  const ci = { id: col("id", "product_id"), sku: col("sku", "code"), bc: col("barcode", "bar_code", "ean", "upc"), name: col("name", "product", "product_name"),
+    cost: col("purchase_price", "cost", "purchase", "buy_price", "kena_dam"), reg: col("regular_price", "regular", "mrp", "price"), disc: col("discount_price", "discount", "sale_price", "offer_price"), qty: col("quantity", "qty", "stock") };
+  if (ci.id < 0 && ci.sku < 0 && ci.bc < 0 && ci.name < 0) return toast("The file needs one of these columns: id, sku, barcode or name", true);
+  const bySku = {}, byBc = {}, byName = {}; S.products.forEach(p => { if (p.sku) bySku[String(p.sku).toLowerCase()] = p; if (p.bc) byBc[p.bc.toLowerCase()] = p; byName[p.n.toLowerCase()] = p; });
+  const cell = (r, i) => i >= 0 ? String(r[i] ?? "").trim() : null;
+  let n = 0; const miss = [];
+  rows.slice(1).forEach((r, ri) => {
+    const p = (ci.id >= 0 && S.byId[cell(r, ci.id)]) || (ci.sku >= 0 && bySku[cell(r, ci.sku).toLowerCase()]) || (ci.bc >= 0 && byBc[cell(r, ci.bc).toLowerCase()]) || (ci.name >= 0 && byName[cell(r, ci.name).toLowerCase()]);
+    if (!p) { miss.push(ri + 2); return; }
+    const base = { cost: p.cost ?? "", reg: p.reg, disc: p.disc ?? "", qty: p.qty, bc: p.bc }, e = {};
+    for (const k of ["cost", "reg", "disc", "qty"]) { const s = cell(r, ci[k]); if (s === null) continue; const v = s === "" ? "" : String(num(s.replace(/[^\d.]/g, ""))); if (String(v) !== String(base[k])) e[k] = v; }
+    if (ci.bc >= 0 && (ci.id >= 0 || ci.sku >= 0 || ci.name >= 0)) { const b = cell(r, ci.bc); if (b !== p.bc) e.bc = b; }
+    if (Object.keys(e).length) { S.ed[p.id] = { ...(S.ed[p.id] || {}), ...e }; n++; }
+  });
+  S.f.view = n ? "edited" : S.f.view; S.f.page = 1; location.hash = "#stock"; rerender();
+  toast(`${n} product${n === 1 ? "" : "s"} changed${miss.length ? `, ${miss.length} row${miss.length === 1 ? "" : "s"} not matched (row ${miss.slice(0, 5).join(", ")}${miss.length > 5 ? "…" : ""})` : ""}. Check them, then press Save changes.`, !!miss.length);
 }
 
 /* ---------- router ---------- */
@@ -246,7 +430,7 @@ let renderN = 0;
 async function render(keepScroll) {
   const r = route(), n = ++renderN, app = $("#app"), y = scrollY;
   $$(".side a").forEach(a => a.classList.toggle("on", a.dataset.r === (r.name === "purchase-new" ? "purchases" : r.name)));
-  document.body.classList.remove("navopen"); $(".scrim").hidden = true;
+  document.body.classList.remove("navopen"); $(".scrim").hidden = true; Scanner.stop();
   try {
     const html = await V[r.name](r.params);
     if (n !== renderN) return;
@@ -269,6 +453,16 @@ document.addEventListener("click", async e => {
   if (d.act === "retry") return render();
   if (d.act === "print") { const w = open("", "_blank"); w.document.write(`<!doctype html><meta charset="utf-8"><title>Purchase</title><style>body{font:14px system-ui;margin:16mm}table{width:100%;border-collapse:collapse}td,th{border-bottom:1px solid #ddd;padding:6px;text-align:left}form,button,.macts{display:none}</style>${$("#modal .mbox").innerHTML}<script>print()<\/script>`); w.document.close(); return; }
   if (d.act === "csv") return csv();
+  if (d.act === "scan") return Scanner.open(scanned, "Scan a product");
+  if (d.act === "scanclose") return Scanner.stop();
+  if (d.act === "sclear") { S.sc.log = []; return rerender(); }
+  if (d.act === "rpcsv") return rpCsv();
+  if (d.act === "scanbc") { const f = t.form; return Scanner.open(code => { f.code.value = code; Scanner.stop(); }, "Scan this product's barcode"); }
+  if (d.act === "plscan") return Scanner.open(code => { const p = byCode(code); if (!p) return toast(`Barcode ${code} is not linked to a product. Link it on the Scan page.`, true); readLines(); const l = S.pl.find(x => x.id === p.id) || S.pl.find(x => !x.id && !x.qty); if (l && l.id === p.id) l.qty = String(num(l.qty) + 1); else if (l) Object.assign(l, { id: p.id, qty: "1", cost: p.cost ?? "" }); else S.pl.push({ id: p.id, qty: "1", cost: p.cost ?? "" }); $("#lines").innerHTML = S.pl.map(lineRow).join(""); $("#ptotal").textContent = tk2(plTotal()); toast(`${p.n}: ${S.pl.find(x => x.id === p.id).qty} pcs`); }, "Scan the products you bought");
+  if (d.quick) { const p = byCode(S.sc.code); if (p) quickMove(p, d.quick); return; }
+  if (d.scmode) { S.sc.mode = d.scmode; return rerender(); }
+  if (d.rp) { S.rp.p = d.rp; return render(); }
+  if (d.bc) { await loadProducts(); return barcodeForm(d.bc); }
   if (d.act === "undo") { if (confirm("Undo all changes that are not saved?")) { S.ed = {}; rerender(); } return; }
   if (d.act === "save") return saveEdits();
   if (d.view) { S.f.view = d.view; S.f.page = 1; history.replaceState(null, "", "#stock"); return rerender(); }
@@ -280,7 +474,16 @@ document.addEventListener("click", async e => {
   if (d.act === "addline") { readLines(); S.pl.push({ id: "", qty: "", cost: "" }); $("#lines").innerHTML = S.pl.map(lineRow).join(""); $$("#lines input[data-pl$='|id']").pop().focus(); return; }
   if (d.delline !== undefined) { readLines(); S.pl.splice(+d.delline, 1); if (!S.pl.length) S.pl.push({ id: "", qty: "", cost: "" }); $("#lines").innerHTML = S.pl.map(lineRow).join(""); $("#ptotal").textContent = tk2(plTotal()); return; }
 });
-document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("#modal").hidden) closeModal(); });
+function chartTip(e) {
+  const g = e.target.closest && e.target.closest(".chart .bar"), c = e.target.closest && e.target.closest(".chart"); if (!c) return;
+  const tip = $(".tip", c); $$(".bar.on", c).forEach(x => x.classList.remove("on"));
+  if (!g) { tip.hidden = true; return; }
+  g.classList.add("on"); tip.textContent = g.dataset.tip; tip.hidden = false;
+  const r = c.getBoundingClientRect(), b = g.getBoundingClientRect(); tip.style.left = Math.min(Math.max(b.left - r.left + b.width / 2, 90), r.width - 90) + "px";
+}
+["mouseover", "focusin"].forEach(t => document.addEventListener(t, chartTip));
+document.addEventListener("mouseleave", e => { if (e.target.classList && e.target.classList.contains("chart")) { $(".tip", e.target).hidden = true; $$(".bar.on", e.target).forEach(x => x.classList.remove("on")); } }, true);
+document.addEventListener("keydown", e => { if (e.key === "Escape") { if ($("#scanbox")) Scanner.stop(); else if (!$("#modal").hidden) closeModal(); } });
 
 document.addEventListener("input", e => {
   const t = e.target, d = t.dataset;
@@ -308,6 +511,8 @@ document.addEventListener("change", e => {
   const t = e.target, d = t.dataset;
   if (d.f === "cat" || d.f === "sort") { S.f[d.f] = t.value; S.f.page = 1; return rerender(); }
   if (d.h) { S.h[d.h] = t.value; S.h.page = 1; return rerender(); }
+  if (d.rpd !== undefined) { S.rp[d.rpd] = t.value; const [a, b] = rpRange(); S.rp.from = S.rp.from || a; S.rp.to = S.rp.to || b; return render(); }
+  if (t.matches("[data-csvup]") && t.files[0]) { const f = t.files[0]; t.value = ""; return csvUpload(f).catch(err => toast(err.message, true)); }
   if (t.name === "type" && t.closest('[data-form="move"]')) { const f = t.form; $$("[data-costrow]", f).forEach(x => x.hidden = t.value !== "in"); $("[data-qlbl]", f).textContent = t.value === "adjust" ? "Real count on the shelf" : "How many pieces?"; }
 });
 function readLines() {
@@ -320,7 +525,14 @@ document.addEventListener("submit", async e => {
   e.preventDefault(); const fd = Object.fromEntries(new FormData(f)), btn = $("button:not([type=button])", f);
   if (btn) btn.disabled = true;
   try {
-    if (kind === "move") {
+    if (kind === "code") { if (fd.code.trim()) await scanned(fd.code.trim()); f.reset(); }
+    else if (kind === "link") {
+      const id = (fd.p.match(/ · ([^·]+)$/) || [])[1]; const p = id && S.byId[id.trim()]; if (!p) throw new Error("Choose the product from the list");
+      await api("barcode", { id: p.id, code: fd.code }); p.bc = fd.code; toast(`Barcode linked to ${p.n}`); rerender();
+    } else if (kind === "barcode") {
+      await api("barcode", { id: fd.id, code: fd.code.trim() }); const p = S.byId[fd.id]; p.bc = fd.code.trim(); if (S.ed[fd.id]) delete S.ed[fd.id].bc;
+      closeModal(); toast(p.bc ? "Barcode saved" : "Barcode removed"); rerender();
+    } else if (kind === "move") {
       const r = await api("move", { ...fd, qty: +fd.qty, setCost: !!fd.setCost });
       const p = S.byId[fd.id]; p.qty = r.after; if (fd.setCost && fd.cost !== "") p.cost = num(fd.cost);
       if (S.ed[fd.id]) delete S.ed[fd.id].qty;
@@ -347,7 +559,7 @@ async function saveEdits() {
   const ids = Object.keys(S.ed); if (!ids.length || S.busy) return;
   for (const id of ids) { const v = vals(S.byId[id]); if (num(v.reg) <= 0) return toast(`${S.byId[id].n}: the regular price is missing`, true); if (v.bad) return toast(`${S.byId[id].n}: the discount price must be less than the regular price`, true); }
   S.busy = true; rerender();
-  const items = ids.map(id => { const e = S.ed[id], it = { id }; for (const k of ["cost", "reg", "disc", "qty"]) if (k in e) it[k] = e[k] === "" ? (k === "qty" ? 0 : null) : num(e[k]); if ("reg" in it || "disc" in it) { const v = vals(S.byId[id]); it.reg = num(v.reg); it.disc = v.disc === "" ? null : num(v.disc); } return it; });
+  const items = ids.map(id => { const e = S.ed[id], it = { id }; for (const k of ["cost", "reg", "disc", "qty"]) if (k in e) it[k] = e[k] === "" ? (k === "qty" ? 0 : null) : num(e[k]); if ("bc" in e) it.bc = e.bc; if ("reg" in it || "disc" in it) { const v = vals(S.byId[id]); it.reg = num(v.reg); it.disc = v.disc === "" ? null : num(v.disc); } return it; });
   try {
     const r = await api("save", { items });
     await loadProducts(true);

@@ -28,7 +28,7 @@ try {
       $o = (float)($p['o'] ?? 0); $pp = (float)($p['p'] ?? 0);
       $out[] = ['id' => (string)$id, 'n' => inv_name($p), 'b' => (string)($p['b'] ?? ''), 'c' => (string)($p['c'] ?? ''), 'sku' => (string)($p['sku'] ?? ''),
         'img' => (string)($p['img'] ?? ''), 'reg' => max($o, $pp), 'disc' => $o > $pp ? $pp : null, 'qty' => (int)($p['stock'] ?? 0), 'sold' => (int)($p['sold'] ?? 0),
-        'cost' => isset($iv['cost']) && $iv['cost'] !== '' ? (float)$iv['cost'] : null, 'wsOut' => !empty($p['wsOut']),
+        'cost' => isset($iv['cost']) && $iv['cost'] !== '' ? (float)$iv['cost'] : null, 'bc' => (string)($iv['bc'] ?? ''), 'wsOut' => !empty($p['wsOut']),
         'ws' => !empty($iv['wk']) ? ['price' => $iv['ws']['price'] ?? null, 'in' => $iv['ws']['in'] ?? null] : null];
     }
     usort($out, fn($x, $y) => strcasecmp($x['n'], $y['n']));
@@ -53,6 +53,7 @@ try {
           if ($reg !== (float)$o) { $set['o'] = $reg; $edited[] = 'o'; }
           if ($sale !== (float)$pp) { $set['p'] = $sale; $edited[] = 'p'; }
         }
+        if (array_key_exists('bc', $it) && (string)$it['bc'] !== (string)((inv_doc('inv', $id) ?? [])['bc'] ?? '')) inv_set_barcode($id, (string)$it['bc']);
         if (array_key_exists('cost', $it)) { $c = $num($it['cost']); if ($c !== null && $c < 0) throw new RuntimeException("$name: the purchase price cannot be below 0"); inv_set_cost($id, $c); }
         $hasQty = array_key_exists('qty', $it) && $it['qty'] !== '' && $it['qty'] !== null;
         if ($hasQty && (!is_numeric($it['qty']) || (int)$it['qty'] < 0)) throw new RuntimeException("$name: the quantity must be 0 or more");
@@ -62,6 +63,59 @@ try {
       } catch (Throwable $e) { $errors[] = $e instanceof RuntimeException ? $e->getMessage() : "$id: could not be saved"; if (!$e instanceof RuntimeException) error_log('Inventory save: ' . $e->getMessage()); }
     }
     inv_json(['ok' => !$errors, 'saved' => $done, 'errors' => $errors]);
+  }
+
+  case 'barcode': {   // give a product its barcode (or remove it)
+    if (!$post) break;
+    $id = $str($in['id'] ?? '', 191);
+    if (inv_doc('products', $id) === null) inv_json(['error' => 'Product not found.'], 404);
+    try { inv_set_barcode($id, (string)($in['code'] ?? '')); } catch (RuntimeException $e) { inv_json(['error' => $e->getMessage()], 409); }
+    inv_json(['ok' => true]);
+  }
+
+  case 'report': {   // sales and profit from the shop's orders, plus purchases and stock losses, for a period
+    $tz = new DateTimeZone('Asia/Dhaka');
+    $day = fn($v) => preg_match('/^\d{4}-\d\d-\d\d$/', (string)$v) ? (string)$v : null;
+    $from = $day($_GET['from'] ?? '') ?? (new DateTime('first day of this month', $tz))->format('Y-m-d');
+    $to = $day($_GET['to'] ?? '') ?? (new DateTime('now', $tz))->format('Y-m-d');
+    if ($to < $from) [$from, $to] = [$to, $from];
+    $counted = ['Confirmed', 'Shipped', 'Delivered'];   // the shop takes these out of stock: they are sales
+    $products = inv_docs('products'); $inv = inv_docs('inv');
+    $cost = fn($id) => isset($inv[$id]['cost']) && $inv[$id]['cost'] !== '' ? (float)$inv[$id]['cost'] : null;
+    $st = []; $days = []; $items = []; $k = ['orders' => 0, 'revenue' => 0, 'goods' => 0, 'disc' => 0, 'ship' => 0, 'units' => 0, 'cogs' => 0, 'nocost' => 0];
+    for ($d = new DateTime($from, $tz), $end = new DateTime($to, $tz); $d <= $end; $d->modify('+1 day')) $days[$d->format('Y-m-d')] = ['sales' => 0, 'orders' => 0, 'profit' => 0];
+    foreach (inv_docs('orders') as $doc) foreach ((array)($doc['list'] ?? []) as $o) {
+      if (!is_array($o) || !empty($o['deleted']) || empty($o['date'])) continue;
+      try { $dt = (new DateTime((string)$o['date']))->setTimezone($tz)->format('Y-m-d'); } catch (Throwable $e) { continue; }
+      if ($dt < $from || $dt > $to) continue;
+      $s = (string)($o['status'] ?? '') ?: 'Pending';
+      $st[$s] = $st[$s] ?? ['n' => 0, 'total' => 0]; $st[$s]['n']++; $st[$s]['total'] += (float)($o['total'] ?? 0);
+      if (!in_array($s, $counted, true)) continue;
+      $goods = 0; $oc = 0;
+      foreach ((array)($o['items'] ?? []) as $i) {
+        $id = (string)($i['id'] ?? ''); $q = (int)($i['q'] ?? 1); $p = (float)($i['p'] ?? 0); $c = $cost($id);
+        $goods += $q * $p; $k['units'] += $q;
+        $it = &$items[$id]; $it = $it ?? ['id' => $id, 'n' => isset($products[$id]) ? inv_name($products[$id]) : (string)($i['n'] ?? $id), 'qty' => 0, 'sales' => 0, 'cost' => 0, 'nocost' => false];
+        $it['qty'] += $q; $it['sales'] += $q * $p;
+        if ($c === null) { $it['nocost'] = true; $k['nocost'] += $q * $p; } else { $it['cost'] += $q * $c; $oc += $q * $c; }
+        unset($it);
+      }
+      $disc = (float)($o['disc'] ?? 0);
+      $k['orders']++; $k['revenue'] += (float)($o['total'] ?? 0); $k['goods'] += $goods; $k['disc'] += $disc; $k['ship'] += (float)($o['ship'] ?? 0); $k['cogs'] += $oc;
+      $days[$dt]['sales'] += $goods - $disc; $days[$dt]['orders']++; $days[$dt]['profit'] += $goods - $disc - $oc;
+    }
+    foreach ($items as &$it) { $it['profit'] = $it['nocost'] ? null : round($it['sales'] - $it['cost'], 2); $it['sales'] = round($it['sales'], 2); $it['cost'] = round($it['cost'], 2); } unset($it);
+    usort($items, fn($a, $b) => $b['sales'] <=> $a['sales']);
+    // profit counts only products that have a purchase price; sales of the others are shown apart
+    $k['profit'] = round($k['goods'] - $k['nocost'] - $k['disc'] * ($k['goods'] > 0 ? ($k['goods'] - $k['nocost']) / $k['goods'] : 0) - $k['cogs'], 2);
+    $ms = (new DateTime($from, $tz))->getTimestamp() * 1000; $me = ((new DateTime($to, $tz))->getTimestamp() + 86400) * 1000;
+    $s = inv_pdo()->prepare('SELECT COALESCE(SUM(total),0) t, COALESCE(SUM(paid),0) p, COUNT(*) n FROM inv_purchases WHERE day>=? AND day<=?'); $s->execute([$from, $to]); $buy = $s->fetch();
+    $s = inv_pdo()->prepare('SELECT pid, type, qty, cost FROM inv_moves WHERE created>=? AND created<? AND type IN (\'damage\',\'sale\',\'return\')'); $s->execute([$ms, $me]);
+    $loss = ['damage' => ['qty' => 0, 'value' => 0], 'sale' => ['qty' => 0, 'value' => 0], 'return' => ['qty' => 0, 'value' => 0]];
+    foreach ($s as $m) { $q = abs((int)$m['qty']); $c = $m['cost'] !== null ? (float)$m['cost'] : ($cost($m['pid']) ?? 0); $loss[$m['type']]['qty'] += $q; $loss[$m['type']]['value'] += $q * $c; }
+    $daysOut = []; foreach ($days as $d => $v) $daysOut[] = ['day' => $d] + array_map(fn($x) => round($x, 2), $v);
+    inv_json(['from' => $from, 'to' => $to, 'kpi' => array_map(fn($x) => round($x, 2), $k), 'status' => $st, 'days' => $daysOut, 'items' => array_slice($items, 0, 200),
+      'purchases' => ['total' => (float)$buy['t'], 'paid' => (float)$buy['p'], 'n' => (int)$buy['n']], 'moves' => $loss]);
   }
 
   case 'move': {   // stock in, stock out, damaged, return, count correction for one product
