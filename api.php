@@ -131,6 +131,7 @@ try {
   // ---- the shop's orders ----
   case 'orders': {
     require_once __DIR__ . '/orders.php';
+    inv_order_log_sync();
     $rm = []; foreach (inv_pdo()->query('SELECT oid, pid, due, status FROM inv_reminders') as $r) $rm[$r['oid']][$r['pid']] = ['due' => $r['due'], 'status' => $r['status']];
     $out = []; $s = fn($o, $k) => (string)($o[$k] ?? '');
     foreach (inv_orders(true) as $o) {
@@ -417,6 +418,7 @@ try {
   }
 
   case 'moves': {   // stock history, newest first
+    require_once __DIR__ . '/orders.php'; inv_order_log_sync();
     $w = []; $args = [];
     if (($pid = (string)($_GET['pid'] ?? '')) !== '') { $w[] = 'pid=?'; $args[] = $pid; }
     if (isset(INV_TYPES[$t = (string)($_GET['type'] ?? '')])) { $w[] = 'type=?'; $args[] = $t; }

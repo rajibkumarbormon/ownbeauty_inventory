@@ -70,6 +70,40 @@ function inv_order_stock(array $old, array $new, string $oid, string $why): arra
   }
   return $warn;
 }
+/**
+ * Orders can still be confirmed, cancelled, edited or trashed on the shop's own Orders page. The shop changes the stock
+ * itself; this writes those changes into Stock history (without touching the stock again), so the history stays complete.
+ * Counts from the moment this first ran: what an order had taken out then is its starting point.
+ */
+function inv_order_log_sync(?array $orders = null): int {
+  $since = (int)(inv_meta_get('inv_olog_since') ?? 0);
+  if (!$since) { inv_meta_set('inv_olog_since', (string)inv_now()); return 0; }
+  $orders ??= inv_orders(true); $pdo = inv_pdo(); $out = fn($st) => in_array($st, INV_COUNTED, true);
+  $logged = [];   // oid|pid => units the inventory already logged as taken out since $since
+  $q = $pdo->prepare("SELECT pid, qty, note FROM inv_moves WHERE type IN ('order','unorder') AND created >= ?"); $q->execute([$since]);
+  foreach ($q->fetchAll() as $r) if (preg_match('/^Order (\S+) \(/', (string)$r['note'], $m)) { $k = $m[1] . '|' . $r['pid']; $logged[$k] = ($logged[$k] ?? 0) - (int)$r['qty']; }
+  $n = 0;
+  foreach ($orders as $o) {
+    $hist = (array)($o['history'] ?? []); $last = 0;
+    foreach ($hist as $h) $last = max($last, inv_ms((string)($h['at'] ?? '')));
+    foreach (['date', 'edited', 'deleted'] as $f) if (!empty($o[$f]) && is_string($o[$f])) $last = max($last, inv_ms($o[$f]));
+    if ($last < $since) continue;   // nothing happened to it since we started counting
+    $stThen = null; foreach ($hist as $h) { $t = inv_ms((string)($h['at'] ?? '')); if ($t && $t < $since && in_array($h['s'] ?? '', INV_ORDER_STATUSES, true)) $stThen = $h['s']; }
+    $delThen = !empty($o['deleted']) && is_string($o['deleted']) && inv_ms($o['deleted']) < $since;
+    $nowOut = $out($o['status'] ?? 'Pending') && !(!empty($o['deleted']) && !empty($o['restocked']));
+    $thenOut = $stThen !== null && inv_ms((string)($o['date'] ?? '')) < $since && $out($stThen) && !($delThen && !empty($o['restocked']));
+    $want = []; foreach ((array)($o['items'] ?? []) as $i) { $pid = (string)($i['id'] ?? ''); if ($pid !== '') $want[$pid] = ($want[$pid] ?? 0) + max(1, (int)($i['q'] ?? 1)); }
+    foreach ($want as $pid => $q1) {
+      $d = ($nowOut ? $q1 : 0) - ($thenOut ? $q1 : 0) - ($logged[$o['id'] . '|' . $pid] ?? 0);
+      if (!$d) continue;
+      $p = inv_doc('products', $pid); if ($p === null) continue; $stock = (int)($p['stock'] ?? 0);
+      $pdo->prepare('INSERT INTO inv_moves (pid,type,qty,qty_before,qty_after,cost,note,ref,user,created) VALUES (?,?,?,?,?,?,?,?,?,?)')
+        ->execute([$pid, $d > 0 ? 'order' : 'unorder', -$d, $stock + $d, $stock, null, "Order {$o['id']} (changed in the shop)", null, 'Shop', inv_now()]);
+      $n++;
+    }
+  }
+  return $n;
+}
 /** Order lines and totals as the shop's order editor makes them. */
 function inv_order_lines(array $items): array {
   $out = [];
@@ -172,6 +206,7 @@ function inv_days(string $pid, ?array $p = null, ?array $iv = null): int {
  *  - a reminder whose customer ordered the same product again (or used the reminder's coupon) is marked "reordered".
  */
 function inv_rm_sync(): array {
+  inv_order_log_sync();
   $pdo = inv_pdo(); $cfg = inv_rm_cfg(); $now = inv_now();
   $have = []; foreach ($pdo->query('SELECT oid, pid FROM inv_reminders') as $r) $have[$r['oid'] . '|' . $r['pid']] = 1;
   $products = inv_docs('products'); $inv = inv_docs('inv'); $orders = inv_orders(); $byPhone = []; $new = 0;
