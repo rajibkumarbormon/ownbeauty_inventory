@@ -821,7 +821,7 @@ V.customers = async params => {
     <td data-l="Last order"><span><a href="#orders" data-oq="${esc(c.lastOid)}">${oDate(c.last)}</a><small class="muted">${c.ago === 0 ? "today" : c.ago + " day" + (c.ago === 1 ? "" : "s") + " ago"}</small></span></td>
     <td data-l="Buys"><small>${c.top.map(esc).join("<br>")}</small></td>
     <td data-l="Offer">${c.lastOffer ? `<small>${c.lastOffer.kind === "vip" ? "VIP offer" : "Win-back"} ${oDate(c.lastOffer.at)} · ${esc(c.lastOffer.via)}${c.lastOffer.coupon ? " · " + esc(c.lastOffer.coupon) : ""}</small>${c.lastOffer.re ? `<small class="st ok">✓ ordered again ${esc(c.lastOffer.re)} · ${tk(c.lastOffer.reTotal)}</small>` : ""}` : ""}</td>
-    <td class="rowacts"><button type="button" class="btn sm" data-crmsend="${esc(c.phone)}|${kindOf(c)}" title="${kindOf(c) === "vip" ? "Thank a best customer with a VIP code" : c.sleep ? "No order for a long time: bring them back with a coupon" : "Send a coupon for their next order"}">${kindOf(c) === "vip" ? "VIP offer" : c.sleep ? "Win back" : "Send offer"}</button><a class="btn sm ghost" href="#orders" data-oq="${esc(c.phone)}" title="Orders">Orders</a></td></tr>`).join("");
+    <td class="rowacts"><button type="button" class="btn sm" data-crmsend="${esc(c.phone)}|${kindOf(c)}" title="${kindOf(c) === "vip" ? "Thank a best customer with a VIP code" : c.sleep ? "No order for a long time: bring them back with a coupon" : "Send a coupon for their next order"}">${kindOf(c) === "vip" ? "VIP offer" : c.sleep ? "Win back" : "Send offer"}</button><a class="btn sm ghost" href="#messages?to=${esc(c.phone)}" title="Write your own SMS to this customer">✉ SMS</a><a class="btn sm ghost" href="#orders" data-oq="${esc(c.phone)}" title="Orders">Orders</a></td></tr>`).join("");
   const bulkKind = F.tab === "vip" ? "vip" : F.tab === "sleep" ? "winback" : "";
   return `<div class="head"><h1>Customers</h1><div class="acts"><button type="button" class="btn ghost" data-crmcfg>⚙ Settings</button><button type="button" class="btn ghost" data-crmcsv>Download CSV</button></div></div>
   <div class="tiles">
@@ -1307,8 +1307,9 @@ const smsLen = v => { const u = /[^\x00-\x7F]/.test(v), n = v.length; return n ?
 function msgBadge(n) { const b = $("#msgbadge"); if (b) { b.textContent = n > 99 ? "99+" : n; b.hidden = !n; } }
 V.messages = async params => {
   const d = await api("msg_list"); S.msg = d;
-  const F = S.mf || (S.mf = { tab: "inbox", box: "new", q: "", mode: "status", num: "", status: "Delivered", days: 30, paste: "", msg: "", to: null, lq: "", ltype: "" });
+  const F = S.mf || (S.mf = { tab: "inbox", box: "new", q: "", mode: "pick", num: "", status: "Delivered", days: 30, paste: "", msg: "", to: null, lq: "", ltype: "", pick: new Set(), off: new Set(), cq: "" });
   if (params.tab) F.tab = params.tab;
+  if (params.to) { F.tab = "send"; F.mode = "one"; F.num = params.to; history.replaceState(null, "", "#messages"); }
   const M = d.messages, isNew = m => !m.done; msgBadge(M.filter(isNew).length);
   const head = `<div class="head"><h1>Messages &amp; SMS</h1><div class="acts">${d.sms ? `<span class="muted sm">SMS sent this month: <b>${d.month}</b></span>` : `<span class="st low">SMS is off in the shop (Admin → SMS)</span>`}</div></div>
   <div class="chips">${MSGT.map(([k, l]) => `<button type="button" class="chip ${F.tab === k ? "on" : ""}" data-mtab="${k}">${k === "inbox" ? `<b>${M.filter(isNew).length}</b>` : ""}${l}</button>`).join("")}</div>`;
@@ -1329,28 +1330,38 @@ V.messages = async params => {
 function msgRecipients() {
   const F = S.mf, seen = new Set(), out = [];
   const add = (p, n, o) => { const k = String(p || "").replace(/\D/g, "").replace(/^88/, ""); if (!/^01[3-9]\d{8}$/.test(k) || seen.has(k)) return; seen.add(k); out.push({ p: k, n: n || "", o: o || "" }); };
-  if (F.mode === "one") add(F.num); else if (F.mode === "paste") String(F.paste).split(/[\s,;]+/).forEach(x => add(x)); else (F.to || []).forEach(r => add(r.p, r.n, r.o));
+  if (F.mode === "one") add(F.num); else if (F.mode === "paste") String(F.paste).split(/[\s,;]+/).forEach(x => add(x)); else (F.to || []).filter(r => F.mode === "pick" ? F.pick.has(r.p) : !F.off.has(r.p)).forEach(r => add(r.p, r.n, r.o));
   return out;
 }
 function msgSendTab() {
   const F = S.mf, R = msgRecipients(), days = [[7, "last 7 days"], [30, "last 30 days"], [90, "last 3 months"], [365, "last year"], [0, "any time"]];
-  const needLoad = (F.mode === "status" || F.mode === "all") && F.to === null;
-  if (needLoad) setTimeout(msgLoadTo, 0);
+  const list = F.mode === "status" || F.mode === "all" || F.mode === "pick", needLoad = list && F.to === null;
+  setTimeout(needLoad ? msgLoadTo : msgSendInfo, 0);
   return `<div class="panel stack msgsend">
-    <div class="chips">${[["status", "Customers by order status"], ["all", "All customers"], ["one", "One number"], ["paste", "Paste numbers"]].map(([k, l]) => `<button type="button" class="chip ${F.mode === k ? "on" : ""}" data-mmode="${k}">${l}</button>`).join("")}</div>
+    <div class="chips">${[["pick", "Choose customers"], ["status", "By order status"], ["all", "All customers"], ["one", "One number"], ["paste", "Paste numbers"]].map(([k, l]) => `<button type="button" class="chip ${F.mode === k ? "on" : ""}" data-mmode="${k}">${l}</button>`).join("")}</div>
     ${F.mode === "one" ? `<label>Mobile number<input class="in" inputmode="tel" value="${esc(F.num)}" data-mf="num" data-nore placeholder="01XXXXXXXXX"></label>`
       : F.mode === "paste" ? `<label>Numbers (one per line, or with commas)<textarea class="in" rows="4" data-mf="paste" data-nore placeholder="017XXXXXXXX&#10;018XXXXXXXX">${esc(F.paste)}</textarea></label>`
-      : `<div class="fgrid">${F.mode === "status" ? `<label>Order status<select class="in" data-mfs="status">${S.msg.statuses.map(s => `<option ${F.status === s ? "selected" : ""}>${s}</option>`).join("")}</select></label>` : ""}
+      : F.mode === "pick" ? "" : `<div class="fgrid">${F.mode === "status" ? `<label>Order status<select class="in" data-mfs="status">${S.msg.statuses.map(s => `<option ${F.status === s ? "selected" : ""}>${s}</option>`).join("")}</select></label>` : ""}
         <label>Ordered in<select class="in" data-mfs="days">${days.map(([v, l]) => `<option value="${v}" ${+F.days === v ? "selected" : ""}>${l}</option>`).join("")}</select></label></div>`}
     <p class="msgrcp muted sm">${msgRcpText(R, needLoad)}</p>
+    ${list && !needLoad ? msgPickList() : ""}
+    <div class="msgtpl">${S.msg.tpls.length ? `<select class="in" data-mtpl aria-label="Saved messages"><option value="">Use a saved message…</option>${S.msg.tpls.map((t, i) => `<option value="${i}">${esc(t.name)}</option>`).join("")}</select><button type="button" class="btn sm ghost" data-mtpldel title="Delete the chosen saved message">Delete</button>` : `<span class="muted sm">No saved messages yet.</span>`}<span class="grow"></span><button type="button" class="btn sm ghost" data-mtplsave>☆ Save this message</button></div>
     <label>Message<textarea class="in" rows="5" maxlength="480" data-mf="msg" data-nore placeholder="Hi {name}, …">${esc(F.msg)}</textarea></label>
     <p class="muted sm">You can use {name} (customer's name), {order} (their order number), {hotline} and {website}. Each customer gets their own copy. <span class="msgcount"></span></p>
     <div class="row"><button type="button" class="btn" data-msend ${S.msg.sms ? "" : "disabled"}>✉ Send SMS</button>${S.msg.sms ? "" : `<span class="muted sm">SMS is off in the shop (Admin → SMS).</span>`}</div>
     <div class="msgres"></div></div>`;
 }
+function msgPickList() {
+  const F = S.mf, q = F.cq.trim().toLowerCase(), all = F.to || [], on = r => F.mode === "pick" ? F.pick.has(r.p) : !F.off.has(r.p);
+  const L = all.filter(r => !q || [r.n, r.p, r.o].join(" ").toLowerCase().includes(q)), shown = L.slice(0, 300);
+  return `<div class="picklist"><div class="pickhead"><input class="in" type="search" placeholder="Search name, number, order…" value="${esc(F.cq)}" data-mf="cq" aria-label="Search customers">
+    <button type="button" class="btn sm ghost" data-mpickall="1">Tick all${q ? " found" : ""}</button><button type="button" class="btn sm ghost" data-mpickall="0">Untick all${q ? " found" : ""}</button></div>
+    <div class="pickrows">${shown.map(r => `<label class="pick"><input type="checkbox" data-mpick="${esc(r.p)}" ${on(r) ? "checked" : ""}><span><b>${esc(r.n || "—")}</b> <small class="muted">${esc(r.p)} · last ${esc(r.o)}${r.d ? " · " + fmtDay(r.d) : ""} · ${r.c} order${r.c === 1 ? "" : "s"}</small></span></label>`).join("") || `<p class="muted sm pad">No customer found.</p>`}</div>
+    ${L.length > 300 ? `<p class="muted sm">Showing 300 of ${L.length}. Search to find others.</p>` : ""}</div>`;
+}
 function msgRcpText(R, loading) {
   if (loading) return "Finding customers…";
-  if (!R.length) return S.mf.mode === "one" || S.mf.mode === "paste" ? "Type a mobile number (01XXXXXXXXX)." : "No customers found. Pick another status or time.";
+  if (!R.length) return S.mf.mode === "one" || S.mf.mode === "paste" ? "Type a mobile number (01XXXXXXXXX)." : S.mf.mode === "pick" ? "Tick the customers you want to send to." : "No customers ticked. Pick another status or time, or tick some below.";
   return `<b>${R.length}</b> customer${R.length === 1 ? "" : "s"}: ${R.slice(0, 8).map(r => esc(r.n ? `${r.n} (${r.p})` : r.p)).join(", ")}${R.length > 8 ? ` and ${R.length - 8} more` : ""}`;
 }
 function msgSendInfo() {
@@ -1359,8 +1370,8 @@ function msgSendInfo() {
   if (c) c.textContent = m ? `${m.length} letters · ${n} SMS each · about ${n * R.length} SMS in all${/[^\x00-\x7F]/.test(m) ? " (Bangla letters make each SMS shorter)" : ""}` : "";
 }
 async function msgLoadTo() {
-  const F = S.mf; try { const r = await api("msg_rcpt", { status: F.mode === "all" ? "all" : F.status, days: +F.days }); F.to = r.to; } catch (e) { F.to = []; toast(e.message, true); }
-  msgSendInfo();
+  const F = S.mf; try { const r = await api("msg_rcpt", { status: F.mode === "status" ? F.status : "all", days: F.mode === "pick" ? 0 : +F.days }); F.to = r.to; } catch (e) { F.to = []; toast(e.message, true); }
+  if (route().name === "messages" && F.tab === "send") rerender();
 }
 async function msgSend(btn) {
   const F = S.mf, R = msgRecipients(), m = F.msg.trim(), out = $(".msgres");
@@ -1405,7 +1416,16 @@ document.addEventListener("click", async e => {
   if (a) { const k = a.dataset.mwa || a.dataset.mcall; setTimeout(() => { if (confirm("Did you answer this customer? Mark the message as answered?")) msgDone(k, true, a.dataset.mwa ? "WhatsApp" : "call"); }, 400); return; }
   const t = e.target.closest("button"); if (!t) return; const d = t.dataset;
   if (d.mtab) { S.mf.tab = d.mtab; history.replaceState(null, "", "#messages"); return rerender(); }
-  if (d.mmode) { S.mf.mode = d.mmode; if (d.mmode === "status" || d.mmode === "all") S.mf.to = null; return rerender(); }
+  if (d.mmode) { S.mf.mode = d.mmode; S.mf.to = null; S.mf.off.clear(); S.mf.cq = ""; return rerender(); }
+  if (d.mpickall) { const F = S.mf, q = F.cq.trim().toLowerCase(), on = d.mpickall === "1";
+    (F.to || []).filter(r => !q || [r.n, r.p, r.o].join(" ").toLowerCase().includes(q)).forEach(r => { if (F.mode === "pick") on ? F.pick.add(r.p) : F.pick.delete(r.p); else on ? F.off.delete(r.p) : F.off.add(r.p); });
+    $$("[data-mpick]").forEach(c => c.checked = on); return msgSendInfo(); }
+  if (d.mtplsave !== undefined) { const F = S.mf; if (!F.msg.trim()) return toast("Write the message first", true);
+    const name = prompt("A name for this message (for example: Eid offer)"); if (!name) return;
+    try { const r = await api("msg_tpl", { name, text: F.msg }); S.msg.tpls = r.tpls; toast("Saved"); rerender(); } catch (er) { toast(er.message, true); } return; }
+  if (d.mtpldel !== undefined) { const sel = $("[data-mtpl]"), i = sel ? sel.value : ""; if (i === "") return toast("Choose a saved message first", true);
+    if (!confirm(`Delete the saved message "${S.msg.tpls[+i].name}"?`)) return;
+    try { const r = await api("msg_tpl", { op: "del", i: +i }); S.msg.tpls = r.tpls; toast("Deleted"); rerender(); } catch (er) { toast(er.message, true); } return; }
   if (d.mdone) { const [k, v] = d.mdone.split("|"); return msgDone(k, v === "1"); }
   if (d.mreply) return msgReplyForm(d.mreply);
   if (d.msend !== undefined) return msgSend(t);
@@ -1416,7 +1436,10 @@ document.addEventListener("input", e => {
   clearTimeout(S.mft); S.mft = setTimeout(async () => { await rerender(); const n = $(`[data-mf="${k}"]`); if (n) { n.focus(); n.selectionStart = n.selectionEnd = n.value.length; } }, 300);
 });
 document.addEventListener("change", e => {
-  const t = e.target, k = t.dataset && t.dataset.mfs; if (!k || !S.mf) return; S.mf[k] = t.value;
+  const t = e.target, D = t.dataset || {};
+  if (D.mpick && S.mf) { const F = S.mf; if (F.mode === "pick") t.checked ? F.pick.add(D.mpick) : F.pick.delete(D.mpick); else t.checked ? F.off.delete(D.mpick) : F.off.add(D.mpick); return msgSendInfo(); }
+  if (D.mtpl !== undefined && S.mf) { const x = S.msg.tpls[+t.value]; if (x) { S.mf.msg = x.text; const m = $("[data-mf=msg]"); if (m) m.value = x.text; msgSendInfo(); } return; }
+  const k = D.mfs; if (!k || !S.mf) return; S.mf[k] = t.value;
   if (k === "status" || k === "days") S.mf.to = null;
   rerender();
 });

@@ -23,7 +23,7 @@ try {
   $need = ['save' => ['stock'], 'barcode' => ['stock'], 'move' => ['stock'], 'moves' => ['stock', 'reports'], 'report' => ['reports'],
     'wscfg' => ['wholesale'], 'wssync' => ['wholesale'], 'wsitems' => ['wholesale'], 'wssugg' => ['wholesale'], 'wslink' => ['wholesale'],
     'orders' => ['orders'], 'order_status' => ['orders'], 'order_op' => ['orders'],
-    'crm_list' => ['customers'], 'crm_cfg' => ['customers'], 'crm_msg' => ['customers'], 'crm_send' => ['customers'], 'msg_list' => ['customers'], 'msg_done' => ['customers'], 'msg_rcpt' => ['customers'], 'msg_send' => ['customers'],
+    'crm_list' => ['customers'], 'crm_cfg' => ['customers'], 'crm_msg' => ['customers'], 'crm_send' => ['customers'], 'msg_list' => ['customers'], 'msg_done' => ['customers'], 'msg_rcpt' => ['customers'], 'msg_send' => ['customers'], 'msg_tpl' => ['customers'],
     'rv_list' => ['reorder'], 'rv_cfg' => ['reorder'], 'rv_msg' => ['reorder'], 'rv_send' => ['reorder'], 'rv_edit' => ['reorder'],
     'rm_list' => ['reorder'], 'rm_cfg' => ['reorder'], 'rm_edit' => ['reorder'], 'rm_msg' => ['reorder'], 'rm_send' => ['reorder'], 'pdays' => ['reorder', 'stock'],
     'suppliers' => ['purchases'], 'supplier' => ['purchases'], 'supplier_del' => ['purchases'], 'purchases' => ['purchases'], 'purchase' => ['purchases'], 'purchase_new' => ['purchases'], 'purchase_paid' => ['purchases']];
@@ -370,7 +370,7 @@ try {
     $sms = false; $log = []; $month = 0;
     if (inv_shop_lib()) { $c = ob_sms_cfg(); $sms = !empty($c['on']) && ($c['key'] !== '' || $c['provider'] === 'custom');
       $log = array_slice(json_decode((string)ob_meta_get('sms_log'), true) ?: [], 0, 300); $month = (int)(ob_meta_get('sms_n_' . date('Ym')) ?? 0); }
-    inv_json(['messages' => $msgs, 'sms' => $sms, 'log' => $log, 'month' => $month, 'statuses' => INV_ORDER_STATUSES]);
+    inv_json(['messages' => $msgs, 'sms' => $sms, 'log' => $log, 'month' => $month, 'statuses' => INV_ORDER_STATUSES, 'tpls' => json_decode((string)inv_meta_get('inv_sms_tpl'), true) ?: []]);
   }
   case 'msg_done': {   // mark a website message as answered (or not)
     if (!$post) break;
@@ -384,15 +384,24 @@ try {
     require_once __DIR__ . '/orders.php';
     $st = (string)($in['status'] ?? 'all'); $days = max(0, min(3650, (int)($in['days'] ?? 30)));
     $since = $days ? gmdate('Y-m-d', time() - $days * 86400) : '';
-    $out = []; $seen = [];
-    foreach (inv_orders() as $o) {   // newest first: each number once, with its newest matching order
+    $out = []; $at = [];
+    foreach (inv_orders() as $o) {   // newest first: each number once, with its newest matching order and how many orders match
       if ($st !== 'all' && $o['status'] !== $st) continue;
       if ($since !== '' && substr((string)($o['date'] ?? ''), 0, 10) < $since) continue;
-      $ph = inv_phone((string)($o['phone'] ?? '')); if (!$ph || isset($seen[$ph])) continue; $seen[$ph] = 1;
-      $out[] = ['p' => $ph, 'n' => trim((string)($o['name'] ?? '')), 'o' => (string)$o['id']];
-      if (count($out) >= 2000) break;
+      $ph = inv_phone((string)($o['phone'] ?? '')); if (!$ph) continue;
+      if (isset($at[$ph])) { $out[$at[$ph]]['c']++; continue; }
+      if (count($out) >= 3000) continue;
+      $at[$ph] = count($out); $out[] = ['p' => $ph, 'n' => trim((string)($o['name'] ?? '')), 'o' => (string)$o['id'], 'd' => substr((string)($o['date'] ?? ''), 0, 10), 'c' => 1];
     }
     inv_json(['to' => $out]);
+  }
+  case 'msg_tpl': {   // saved messages, to use again
+    if (!$post) break;
+    $t = json_decode((string)inv_meta_get('inv_sms_tpl'), true) ?: [];
+    if (($in['op'] ?? '') === 'del') array_splice($t, (int)($in['i'] ?? -1), 1);
+    else { $name = $str($in['name'] ?? '', 60); $text = $str($in['text'] ?? '', 480); if ($name === '' || $text === '') inv_json(['error' => 'Give the message a name.'], 422);
+      $t = array_values(array_filter($t, fn($x) => ($x['name'] ?? '') !== $name)); array_unshift($t, ['name' => $name, 'text' => $text]); $t = array_slice($t, 0, 50); }
+    inv_meta_set('inv_sms_tpl', json_encode(array_values($t), JSON_UNESCAPED_UNICODE)); inv_json(['ok' => true, 'tpls' => array_values($t)]);
   }
   case 'msg_send': {   // your own SMS to one or many customers, a few at a time: [{p: phone, n: name, o: order}]
     if (!$post) break;
