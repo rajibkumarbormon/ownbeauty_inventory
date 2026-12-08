@@ -206,7 +206,7 @@ function inv_days(string $pid, ?array $p = null, ?array $iv = null): int {
  *  - a reminder whose customer ordered the same product again (or used the reminder's coupon) is marked "reordered".
  */
 function inv_rm_sync(): array {
-  inv_order_log_sync();
+  inv_order_log_sync(); inv_rv_sync();
   $pdo = inv_pdo(); $cfg = inv_rm_cfg(); $now = inv_now();
   $have = []; foreach ($pdo->query('SELECT oid, pid FROM inv_reminders') as $r) $have[$r['oid'] . '|' . $r['pid']] = 1;
   $products = inv_docs('products'); $inv = inv_docs('inv'); $orders = inv_orders(); $byPhone = []; $new = 0;
@@ -237,7 +237,7 @@ function inv_rm_sync(): array {
   }
   // personal coupons are for one order: turn off any that has been used
   $used = []; foreach ($orders as $o) if (!empty($o['coupon']) && $o['status'] !== 'Cancelled') $used[strtoupper((string)$o['coupon'])] = 1;
-  foreach ($pdo->query("SELECT DISTINCT coupon FROM inv_reminders WHERE coupon <> '' UNION SELECT DISTINCT coupon FROM inv_offers WHERE coupon <> ''")->fetchAll() as $r) if (isset($used[strtoupper($r['coupon'])])) inv_coupon_off($r['coupon']);
+  foreach ($pdo->query("SELECT DISTINCT coupon FROM inv_reminders WHERE coupon <> '' UNION SELECT DISTINCT coupon FROM inv_offers WHERE coupon <> '' UNION SELECT DISTINCT coupon FROM inv_reviews WHERE coupon <> ''")->fetchAll() as $r) if (isset($used[strtoupper($r['coupon'])])) inv_coupon_off($r['coupon']);
   return ['new' => $new, 'reordered' => $won];
 }
 function inv_coupon_off(string $code): void { $c = inv_doc('coupons', $code); if ($c && !empty($c['active']) && !empty($c['hidden'])) { $c['active'] = false; inv_doc_put('coupons', $code, $c); } }
@@ -269,6 +269,39 @@ function inv_rm_message(array $r, bool $withCoupon): array {
     '{until}' => $withCoupon && $cp ? date('j M', strtotime((string)$cp['exp'])) : ''];
   $tpl = $withCoupon ? $cfg['tpl'] : $cfg['tplNoCode'];
   return ['msg' => trim(preg_replace('/\s{2,}/', ' ', strtr($tpl, $v))), 'code' => $withCoupon ? $code : '', 'exp' => $withCoupon && $cp ? (string)$cp['exp'] : ''];
+}
+
+// ---------------- review requests: ask delivered customers for a review, reward them with a coupon ----------------
+// The customer reviews on the shop's review.php (link per order, no login); the shop makes the reward coupon and writes
+// "reviewed" and "reviewCoupon" on the order. Settings are shared with the shop: ob_meta 'inv_review_cfg'.
+const INV_RV_DEFAULT = ['on' => true, 'delay' => 2, 'reward' => ['type' => 'flat', 'value' => 100, 'min' => 0, 'days' => 30],
+  'tpl' => 'Hi {name}, thanks for shopping with Own Beauty BD! How was your order? Review it and get {reward} off your next order: {link}'];
+function inv_rv_cfg(): array { $v = json_decode((string)(inv_meta_get('inv_review_cfg') ?? ''), true); return is_array($v) ? array_replace_recursive(INV_RV_DEFAULT, $v) : INV_RV_DEFAULT; }
+function inv_review_key(): string { $k = (string)(inv_meta_get('review_key') ?? ''); if (strlen($k) < 32) { $k = bin2hex(random_bytes(20)); inv_meta_set('review_key', $k); } return $k; }
+function inv_review_link(string $oid): string { return rtrim(SHOP_URL, '/') . '/review.php?o=' . rawurlencode($oid) . '&k=' . substr(hash_hmac('sha256', $oid, inv_review_key()), 0, 12); }
+/** One request per delivered order (delivered in the last 14 days when first seen); marks the ones the customer has reviewed. */
+function inv_rv_sync(): void {
+  $pdo = inv_pdo(); $cfg = inv_rv_cfg(); $now = inv_now();
+  $have = []; foreach ($pdo->query('SELECT oid, status FROM inv_reviews')->fetchAll() as $r) $have[$r['oid']] = $r['status'];
+  $ins = $pdo->prepare('INSERT INTO inv_reviews (odoc,oid,phone,cname,delivered,due,status,user,created) VALUES (?,?,?,?,?,?,?,?,?)');
+  $done = $pdo->prepare("UPDATE inv_reviews SET status='done', coupon=?, reviewed_at=? WHERE oid=?");
+  foreach (inv_orders() as $o) {
+    if (!empty($o['reviewed'])) { if (isset($have[$o['id']]) && $have[$o['id']] !== 'done') $done->execute([(string)($o['reviewCoupon'] ?? ''), inv_ms((string)$o['reviewed']), $o['id']]);
+      elseif (!isset($have[$o['id']]) && $o['status'] === 'Delivered' && ($ph = inv_phone((string)($o['phone'] ?? '')))) { $at = inv_delivered_at($o);
+        $ins->execute([$o['_doc'], $o['id'], $ph, mb_substr(trim((string)($o['name'] ?? '')), 0, 120), $at, gmdate('Y-m-d', (int)($at / 1000) + 6 * 3600), 'done', 'system', $now]);
+        $done->execute([(string)($o['reviewCoupon'] ?? ''), inv_ms((string)$o['reviewed']), $o['id']]); }
+      continue; }
+    if (isset($have[$o['id']]) || $o['status'] !== 'Delivered' || !($ph = inv_phone((string)($o['phone'] ?? '')))) continue;
+    $at = inv_delivered_at($o); if ($at < $now - 14 * 86400000) continue;
+    $ins->execute([$o['_doc'], $o['id'], $ph, mb_substr(trim((string)($o['name'] ?? '')), 0, 120), $at, gmdate('Y-m-d', (int)($at / 1000) + 6 * 3600 + max(0, (int)$cfg['delay']) * 86400), 'wait', 'system', $now]);
+    $have[$o['id']] = 'wait';
+  }
+}
+function inv_rv_message(array $r): string {
+  $cfg = inv_rv_cfg(); $first = trim(explode(' ', trim($r['cname']))[0] ?? '') ?: 'there';
+  $tpl = $cfg['tpl'];
+  if (empty($cfg['on'])) $tpl = preg_replace('/[^.!?]*\{reward\}[^.!?:]*/', ' Please review it here', $tpl);   // no reward: leave out the sentence about it
+  return trim(preg_replace('/\s{2,}/', ' ', strtr($tpl, ['{name}' => $first, '{order}' => $r['oid'], '{reward}' => inv_offer_text((string)$cfg['reward']['type'], (float)$cfg['reward']['value']), '{link}' => inv_review_link($r['oid'])])));
 }
 
 // ---------------- customers: VIP and sleeping customers (win-back) ----------------

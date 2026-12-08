@@ -24,6 +24,7 @@ try {
     'wscfg' => ['wholesale'], 'wssync' => ['wholesale'], 'wsitems' => ['wholesale'], 'wssugg' => ['wholesale'], 'wslink' => ['wholesale'],
     'orders' => ['orders'], 'order_status' => ['orders'], 'order_op' => ['orders'],
     'crm_list' => ['customers'], 'crm_cfg' => ['customers'], 'crm_msg' => ['customers'], 'crm_send' => ['customers'],
+    'rv_list' => ['reorder'], 'rv_cfg' => ['reorder'], 'rv_msg' => ['reorder'], 'rv_send' => ['reorder'], 'rv_edit' => ['reorder'],
     'rm_list' => ['reorder'], 'rm_cfg' => ['reorder'], 'rm_edit' => ['reorder'], 'rm_msg' => ['reorder'], 'rm_send' => ['reorder'], 'pdays' => ['reorder', 'stock'],
     'suppliers' => ['purchases'], 'supplier' => ['purchases'], 'supplier_del' => ['purchases'], 'purchases' => ['purchases'], 'purchase' => ['purchases'], 'purchase_new' => ['purchases'], 'purchase_paid' => ['purchases']];
   if (isset($need[$a]) && !inv_can(...$need[$a])) inv_json(['error' => 'You do not have access to this. Ask the shop owner.'], 403);
@@ -143,7 +144,7 @@ try {
   case 'orders': {
     require_once __DIR__ . '/orders.php';
     inv_order_log_sync();
-    $rm = []; foreach (inv_pdo()->query('SELECT oid, pid, due, status FROM inv_reminders') as $r) $rm[$r['oid']][$r['pid']] = ['due' => $r['due'], 'status' => $r['status']];
+    $rm = []; foreach (inv_pdo()->query('SELECT id, oid, pid, due, days, qty, status FROM inv_reminders') as $r) $rm[$r['oid']][$r['pid']] = ['id' => (int)$r['id'], 'due' => $r['due'], 'days' => (int)$r['days'], 'qty' => (int)$r['qty'], 'status' => $r['status']];
     $out = []; $s = fn($o, $k) => (string)($o[$k] ?? '');
     foreach (inv_orders(true) as $o) {
       $out[] = ['doc' => $o['_doc'], 'id' => (string)$o['id'], 'date' => $s($o, 'date'), 'status' => $o['status'], 'name' => $s($o, 'name'), 'phone' => $s($o, 'phone'),
@@ -343,6 +344,7 @@ try {
     $s = inv_pdo()->prepare('SELECT * FROM inv_reminders WHERE id=?'); $s->execute([(int)($in['id'] ?? 0)]); $r = $s->fetch(); $s->closeCursor();
     if (!$r) inv_json(['error' => 'Reminder not found.'], 404);
     $via = in_array($in['via'] ?? '', ['sms', 'whatsapp', 'call', 'other'], true) ? $in['via'] : 'other'; $msg = $str($in['msg'] ?? '', 600);
+    if (!empty($in['make'])) $msg = inv_rm_message($r, (bool)inv_rm_cfg()['coupon']['on'])['msg'];   // "send all": the usual message, with a coupon as set in Settings
     if ($via === 'sms') {
       if ($msg === '') inv_json(['error' => 'Write the message.'], 422);
       if (!inv_shop_lib()) inv_json(['error' => "The shop's SMS settings were not found."], 409);
@@ -350,6 +352,50 @@ try {
       if (!$ok) inv_json(['error' => 'SMS not sent: ' . $info], 409);
     }
     inv_pdo()->prepare("UPDATE inv_reminders SET status=CASE WHEN status='reordered' THEN status ELSE 'sent' END, sent_at=?, sent_via=?, sent_n=sent_n+1, user=? WHERE id=?")->execute([inv_now(), $via, inv_user_label(), $r['id']]);
+    inv_json(['ok' => true]);
+  }
+
+  // ---- review requests ----
+  case 'rv_list': {
+    require_once __DIR__ . '/orders.php';
+    inv_rm_sync();
+    $rows = inv_pdo()->query('SELECT * FROM inv_reviews WHERE created > ' . (inv_now() - 400 * 86400000) . " OR status IN ('wait','sent') ORDER BY due DESC, id DESC")->fetchAll();
+    foreach ($rows as &$r) foreach (['id', 'delivered', 'sent_at', 'sent_n', 'reviewed_at', 'created'] as $k) $r[$k] = $r[$k] === null ? null : (int)$r[$k]; unset($r);
+    $sms = false; if (inv_shop_lib()) { $c = ob_sms_cfg(); $sms = !empty($c['on']) && ($c['key'] !== '' || $c['provider'] === 'custom'); }
+    inv_json(['reviews' => $rows, 'cfg' => inv_rv_cfg(), 'sms' => $sms, 'today' => gmdate('Y-m-d', time() + 6 * 3600)]);
+  }
+  case 'rv_cfg': {
+    if (!$post) break;
+    require_once __DIR__ . '/orders.php';
+    $n = (array)($in['cfg'] ?? []); $rw = (array)($n['reward'] ?? []);
+    $c = ['on' => !empty($n['on']), 'delay' => max(0, min(30, (int)($n['delay'] ?? 2))),
+      'reward' => ['type' => in_array($rw['type'] ?? '', ['percent', 'flat', 'ship'], true) ? $rw['type'] : 'flat', 'value' => max(0, (float)($rw['value'] ?? 100)), 'min' => max(0, (float)($rw['min'] ?? 0)), 'days' => max(1, min(180, (int)($rw['days'] ?? 30)))],
+      'tpl' => $str($n['tpl'] ?? '', 500) ?: INV_RV_DEFAULT['tpl']];
+    if ($c['reward']['type'] === 'percent' && $c['reward']['value'] > 90) inv_json(['error' => 'A percent discount must be 90 or less.'], 422);
+    if (!str_contains($c['tpl'], '{link}')) inv_json(['error' => 'The message must have {link} in it (the review page).'], 422);
+    inv_meta_set('inv_review_cfg', json_encode($c, JSON_UNESCAPED_UNICODE));
+    foreach (inv_pdo()->query("SELECT id, delivered FROM inv_reviews WHERE status='wait'")->fetchAll() as $r)   // waiting requests follow the new "ask after" days
+      inv_pdo()->prepare('UPDATE inv_reviews SET due=? WHERE id=?')->execute([gmdate('Y-m-d', (int)($r['delivered'] / 1000) + 6 * 3600 + $c['delay'] * 86400), $r['id']]);
+    inv_json(['ok' => true, 'cfg' => $c]);
+  }
+  case 'rv_msg': case 'rv_send': case 'rv_edit': {
+    if (!$post) break;
+    require_once __DIR__ . '/orders.php';
+    $s = inv_pdo()->prepare('SELECT * FROM inv_reviews WHERE id=?'); $s->execute([(int)($in['id'] ?? 0)]); $r = $s->fetch(); $s->closeCursor();
+    if (!$r) inv_json(['error' => 'Review request not found.'], 404);
+    if ($a === 'rv_msg') inv_json(['msg' => inv_rv_message($r), 'link' => inv_review_link($r['oid'])]);
+    if ($a === 'rv_edit') { $st = (string)($in['status'] ?? ''); if (!in_array($st, ['wait', 'closed'], true)) inv_json(['error' => 'bad status'], 400);
+      inv_pdo()->prepare('UPDATE inv_reviews SET status=?, user=? WHERE id=?')->execute([$st, inv_user_label(), $r['id']]); inv_json(['ok' => true]); }
+    if ($r['status'] === 'done') inv_json(['error' => 'This customer has already reviewed the order.'], 409);
+    $via = in_array($in['via'] ?? '', ['sms', 'whatsapp', 'call', 'other'], true) ? $in['via'] : 'other';
+    $msg = !empty($in['make']) ? inv_rv_message($r) : $str($in['msg'] ?? '', 600);
+    if ($via === 'sms') {
+      if ($msg === '') inv_json(['error' => 'Write the message.'], 422);
+      if (!inv_shop_lib()) inv_json(['error' => "The shop's SMS settings were not found."], 409);
+      [$ok, $info] = ob_sms_send($r['phone'], $msg, null, false, 'review', $r['oid']);
+      if (!$ok) inv_json(['error' => 'SMS not sent: ' . $info], 409);
+    }
+    inv_pdo()->prepare("UPDATE inv_reviews SET status='sent', sent_at=?, sent_via=?, sent_n=sent_n+1, user=? WHERE id=?")->execute([inv_now(), $via, inv_user_label(), $r['id']]);
     inv_json(['ok' => true]);
   }
 

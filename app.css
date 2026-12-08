@@ -232,3 +232,14 @@ tr.off td{opacity:.55}
 ul.tips{margin:0;padding-left:18px;display:grid;gap:6px}
 @media (max-width:640px){.permgrid{grid-template-columns:1fr}}
 .side a[hidden]{display:none}
+
+/* today's follow-ups and review requests */
+.follow h2 small{font-weight:500;font-size:13px;margin-left:6px}
+.fuh{display:flex;align-items:center;gap:8px;font-size:15px;margin:16px 0 6px}.fuh .btn{margin-left:auto}
+.follow .list li.fu{align-items:flex-start}
+.fuline{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 0;border-top:1px dashed var(--line,#EAD7DF);margin-top:6px}
+.fuline:first-of-type{margin-top:8px}
+.week{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:10px 0 4px}
+.week .day{display:grid;justify-items:center;min-width:54px;padding:6px 8px;border-radius:10px;background:var(--bg,#FFF5F8);text-decoration:none;color:inherit}
+.week .day b{font-size:16px}.week .day.has{background:#FFE8EF;color:#A8235A}
+.ormline{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:4px;font-size:12.5px}.ormline input{width:auto;padding:3px 6px}

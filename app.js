@@ -28,7 +28,7 @@ async function loadProducts(force) {
 }
 async function loadMe() { const d = await api("me"); S.types = d.types; S.low = d.low; S.shop = d.shop; S.perms = d.perms || null; S.owner = !!d.owner; navPerms(); }
 /* staff permissions: which page needs which access (the owner sets them on the Users page) */
-const ROUTEPERM = { orders: "orders", order: "orders", "order-edit": "orders", customers: "customers", reorder: "reorder", stock: "stock", scan: "stock", purchases: "purchases", "purchase-new": "purchases", suppliers: "purchases", wholesale: "wholesale", report: "reports", history: ["reports", "stock"], users: "owner" };
+const ROUTEPERM = { orders: "orders", order: "orders", "order-edit": "orders", customers: "customers", reorder: "reorder", stock: "stock", scan: "stock", purchases: "purchases", "purchase-new": "purchases", suppliers: "purchases", wholesale: "wholesale", report: "reports", history: ["reports", "stock"], users: "owner", reviews: "reorder" };
 function canRoute(name) { const k = ROUTEPERM[name]; if (!k || !S.perms) return true; if (k === "owner") return S.owner; return [].concat(k).some(x => S.perms.includes(x)); }
 function navPerms() { $$(".side a[data-r]").forEach(a => a.hidden = !canRoute(a.dataset.r)); }
 
@@ -69,6 +69,7 @@ V.dashboard = async () => {
   const tile = (label, value, sub, href, cls = "") => `<a class="tile ${cls}" ${href ? `href="${href}"` : ""}><small>${label}</small><b>${value}</b>${sub ? `<span>${sub}</span>` : ""}</a>`;
   const go = view => `#stock?view=${view}`;
   const cost = canRoute("stock") || canRoute("purchases") || canRoute("report");
+  const fu = await dashFollow().catch(e => `<p class="notice">Follow-ups could not load: ${esc(e.message)}</p>`);
   return `<div class="head"><h1>Dashboard</h1><div class="acts">${canRoute("purchases") ? `<a class="btn" href="#purchase-new">+ New purchase</a>` : ""}${canRoute("stock") ? `<a class="btn ghost" href="#stock">Stock &amp; prices</a>` : canRoute("orders") ? `<a class="btn" href="#orders">Orders</a>` : ""}</div></div>
   <div class="tiles">
     ${tile("Products", S.products.length.toLocaleString("en-IN"), units.toLocaleString("en-IN") + " pieces in stock", "#stock")}
@@ -82,6 +83,7 @@ V.dashboard = async () => {
     ${tile("New orders", d.orders.Pending || 0, `${d.orders.Confirmed || 0} to pack · ${d.orders.Shipped || 0} on the way`, "#orders?tab=Pending", d.orders.Pending ? "warn" : "")}
     ${tile("Re-order reminders", d.rmDue, "customers whose product is finishing", "#reorder", d.rmDue ? "warn" : "")}
   </div>
+  ${fu}
   <div class="grid2">
     <section class="panel"><div class="ph"><h2>Running low</h2><a href="${go("low")}">See all →</a></div>
       ${low.length ? `<ul class="list">${low.slice(0, 10).map(p => `<li><span class="pic">${img(p)}</span><span class="grow"><b>${esc(p.n)}</b><small class="muted">${esc(p.c)}</small></span><b class="st low">${p.qty} left</b><button type="button" class="btn sm" data-move="${esc(p.id)}" data-type="in">+ Stock in</button></li>`).join("")}</ul>` : `<p class="muted">Nothing is running low.</p>`}
@@ -631,7 +633,7 @@ V.order = async params => {
     : o.status === "Cancelled" ? `<div class="notice">This order was cancelled${at("Cancelled") ? " on " + at("Cancelled") : ""}.</div>`
     : `<div class="otime">${OSTEP.map((s, i) => `<div class="${i <= idx ? "on" : ""} ${i === idx ? "cur" : ""}"><i>${i < idx ? "✓" : i + 1}</i><b>${s === "Pending" ? "Placed" : s}</b><small>${i <= idx ? at(s) : ""}</small></div>`).join("")}</div>`;
   return head + time + `<div class="ogrid"><div>
-    <section class="panel"><h2>Products</h2><ul class="list">${o.items.map(i => { const p = S.byId[i.id]; return `<li><span class="pic">${p ? img(p) : ""}</span><span class="grow"><b>${esc(i.n)}</b><small class="muted">${i.shade ? esc(i.shade) + " · " : ""}${tk2(i.p)} × ${i.q}${i.rm ? ` · runs out <a href="#reorder">${fmtDay(i.rm.due)}</a>` : ""}</small></span><b>${tk(i.p * i.q)}</b></li>`; }).join("")}</ul>
+    <section class="panel"><h2>Products</h2><ul class="list">${o.items.map(i => { const p = S.byId[i.id]; return `<li><span class="pic">${p ? img(p) : ""}</span><span class="grow"><b>${esc(i.n)}</b><small class="muted">${i.shade ? esc(i.shade) + " · " : ""}${tk2(i.p)} × ${i.q}</small>${i.rm ? `<small class="ormline">🔁 Lasts <button type="button" class="linkish" data-ormdays="${i.rm.id}|${i.rm.days}|${i.rm.qty}|${esc(i.n.slice(0, 60))}" title="Change how long it lasts">${i.rm.days} days ✎</button> · runs out <input class="in sm" type="date" value="${esc(i.rm.due)}" data-rmdue="${i.rm.id}" aria-label="Runs out on">${i.rm.status === "sent" ? " · reminded" : i.rm.status === "reordered" ? " · ✓ ordered again" : i.rm.status === "closed" ? " · closed" : ""}</small>` : o.status === "Delivered" ? "" : `<small class="muted ormline">🔁 Re-order reminder starts when the order is delivered</small>`}</span><b>${tk(i.p * i.q)}</b></li>`; }).join("")}</ul>
       ${oTotals(o)}</section>
     ${o.deleted ? "" : `<section class="panel"><h2>Status</h2><div class="chips">${OST.map(s => `<button type="button" class="chip ${s === o.status ? "on" : ""}" data-oset="${esc(k)}|${s}" ${s === o.status ? "disabled" : ""}>${s}</button>`).join("")}</div>
       ${H.length ? `<ul class="olog">${[...H].reverse().map(h => `<li><b>${esc(h.s)}</b> · ${oTime(h.at)}${h.by ? " · " + esc(h.by) : ""}</li>`).join("")}</ul>` : ""}</section>`}</div>
@@ -1183,6 +1185,121 @@ async function saveEdits() {
   } catch (e) { toast(e.message, true); }
   S.busy = false; rerender();
 }
+
+/* ---------- today's follow-ups (dashboard): re-order reminders and review requests to send, day by day ---------- */
+async function dashFollow() {
+  if (!canRoute("reorder")) return "";
+  const [rm, rv] = await Promise.all([api("rm_list"), api("rv_list")]); S.rm = rm; S.rv = rv;
+  const T = rm.today, C = rm.cfg, lim = new Date(Date.parse(T + "T00:00:00Z") + C.before * 864e5).toISOString().slice(0, 10);
+  const due = rm.reminders.filter(r => r.status === "wait" && r.due <= lim).sort((a, b) => a.due.localeCompare(b.due));
+  const rvDue = rv.reviews.filter(r => r.status === "wait" && r.due <= T);
+  const left = r => { const n = dayDiff(r.due, T); return n < 0 ? `<span class="st out">ran out ${-n} day${n === -1 ? "" : "s"} ago</span>` : n === 0 ? `<span class="st out">runs out today</span>` : `<span class="st low">runs out in ${n} day${n === 1 ? "" : "s"}</span>`; };
+  // next 7 days: how many reminders fall due each day
+  const days = [...Array(7)].map((_, i) => new Date(Date.parse(lim + "T00:00:00Z") + (i + 1) * 864e5).toISOString().slice(0, 10));
+  const week = days.map(dy => { const n = rm.reminders.filter(r => r.status === "wait" && r.due === dy).length; return `<a class="day ${n ? "has" : ""}" href="#reorder?tab=soon"><small>${new Date(dy + "T00:00:00").toLocaleDateString("en-GB", { weekday: "short", day: "numeric" })}</small><b>${n}</b></a>`; }).join("");
+  // one block per order, its products under it
+  const byOrder = {}; due.forEach(r => (byOrder[r.oid] = byOrder[r.oid] || []).push(r));
+  const rmRows = Object.entries(byOrder).map(([oid, L]) => `<li class="fu"><span class="grow"><b>${esc(L[0].cname || L[0].phone)}</b> <small class="muted">${esc(L[0].phone)} · order <a href="#orders" data-oq="${esc(oid)}">${esc(oid)}</a></small>
+      ${L.map(r => `<span class="fuline"><span class="grow">${esc(r.pname)}${r.qty > 1 ? ` <b>×${r.qty}</b>` : ""} <small class="muted">· lasts ${r.days} days</small></span>${left(r)}<button type="button" class="btn sm" data-rmsend="${r.id}">Check &amp; send</button><button type="button" class="btn sm ghost" data-rmset="${r.id}|closed" title="No reminder for this one">✕</button></span>`).join("")}</span></li>`).join("");
+  const rvRows = rvDue.map(r => `<li class="fu"><span class="grow"><b>${esc(r.cname || r.phone)}</b> <small class="muted">${esc(r.phone)} · order <a href="#orders" data-oq="${esc(r.oid)}">${esc(r.oid)}</a> · delivered ${fmtDay(new Date(r.delivered + 6 * 36e5).toISOString().slice(0, 10))}</small></span>
+      <button type="button" class="btn sm" data-rvsend="${r.id}">Check &amp; send</button><button type="button" class="btn sm ghost" data-rvset="${r.id}|closed" title="Do not ask this one">✕</button></li>`).join("");
+  const bulk = (n, attr, l) => n > 1 && rm.sms ? `<button type="button" class="btn sm ghost" ${attr}>✉ Send all ${n} by SMS</button>` : "";
+  return `<section class="panel follow"><div class="ph"><h2>Today's follow-ups <small class="muted">${fmtDay(T)}</small></h2><a href="#reorder">All reminders →</a></div>
+    <p class="muted sm">Nothing goes out by itself: check each message and press <b>Send</b>${rm.sms ? "" : " (SMS is off in the shop, so use WhatsApp or Copy)"}.</p>
+    <h3 class="fuh">🔁 Products finishing <span class="pill">${due.length}</span> ${bulk(due.length, "data-rmall", "")}</h3>
+    ${due.length ? `<ul class="list">${rmRows}</ul>` : `<p class="muted sm">No product is finishing in the next ${C.before} days.</p>`}
+    <div class="week"><small class="muted">Coming up:</small>${week}</div>
+    <h3 class="fuh">⭐ Ask for a review <span class="pill">${rvDue.length}</span> ${bulk(rvDue.length, "data-rvall", "")}</h3>
+    ${rvDue.length ? `<ul class="list">${rvRows}</ul>` : `<p class="muted sm">No review requests waiting. They appear ${rv.cfg.delay} day${rv.cfg.delay === 1 ? "" : "s"} after an order is delivered.</p>`}
+  </section>`;
+}
+
+/* ---------- review requests page ---------- */
+const RVT = [["due", "Ask now"], ["soon", "Not yet"], ["sent", "Asked"], ["done", "Reviewed"], ["closed", "Closed"]];
+V.reviews = async params => {
+  const d = await api("rv_list"); S.rv = d; const C = d.cfg, T = d.today, R = d.reviews;
+  const F = S.vf || (S.vf = { tab: "due", q: "" }); if (params.tab) F.tab = params.tab;
+  const grp = { due: r => r.status === "wait" && r.due <= T, soon: r => r.status === "wait" && r.due > T, sent: r => r.status === "sent", done: r => r.status === "done", closed: r => r.status === "closed" };
+  const sentAll = R.filter(r => r.sent_at), doneAfter = R.filter(r => r.status === "done" && r.sent_at), rate = sentAll.length ? Math.round(doneAfter.length / sentAll.length * 100) : null;
+  const reward = C.reward.type === "percent" ? C.reward.value + "%" : C.reward.type === "ship" ? "free delivery" : tk(C.reward.value);
+  const q = F.q.trim().toLowerCase(), L = R.filter(grp[F.tab]).filter(r => !q || [r.cname, r.phone, r.oid].join(" ").toLowerCase().includes(q));
+  const rows = L.slice(0, 200).map(r => `<tr><td><b>${esc(r.cname || "—")}</b><small class="muted">${esc(r.phone)} · <a href="#orders" data-oq="${esc(r.oid)}">${esc(r.oid)}</a></small></td>
+    <td data-l="Delivered">${fmtDay(new Date(r.delivered + 6 * 36e5).toISOString().slice(0, 10))}</td>
+    <td data-l="">${r.status === "done" ? `<span class="st ok">✓ Reviewed${r.reviewed_at ? " " + when(r.reviewed_at) : ""}</span>${r.coupon ? `<small class="muted">Code ${esc(r.coupon)}</small>` : ""}` : r.status === "sent" ? `<small class="muted">Asked ${when(r.sent_at)} by ${esc(r.sent_via)}${r.sent_n > 1 ? ` (${r.sent_n}×)` : ""}</small>` : r.status === "wait" && r.due > T ? `<small class="muted">Ask from ${fmtDay(r.due)}</small>` : ""}</td>
+    <td class="rowacts">${r.status === "done" ? "" : r.status === "closed" ? `<button type="button" class="btn sm ghost" data-rvset="${r.id}|wait">Open again</button>` : `<button type="button" class="btn sm" data-rvsend="${r.id}">${r.status === "sent" ? "Ask again" : "Ask"}</button><button type="button" class="btn sm ghost" data-rvset="${r.id}|closed">Close</button>`}</td></tr>`).join("");
+  return `<div class="head"><h1>Review requests</h1><div class="acts"><button type="button" class="btn ghost" data-rvcfg>⚙ Settings</button></div></div>
+  <div class="tiles">
+    <a class="tile ${R.filter(grp.due).length ? "warn" : ""}" href="#reviews?tab=due"><small>Ask now</small><b>${R.filter(grp.due).length}</b><span>delivered ${C.delay}+ days ago</span></a>
+    <a class="tile" href="#reviews?tab=sent"><small>Asked, no review yet</small><b>${R.filter(grp.sent).length}</b><span></span></a>
+    <a class="tile good" href="#reviews?tab=done"><small>Reviewed</small><b>${R.filter(grp.done).length}</b><span>${rate == null ? "" : rate + "% of the ones asked"}</span></a>
+    <a class="tile" href="#reviews"><small>Reward</small><b>${C.on ? esc(reward) : "Off"}</b><span>${C.on ? `off the next order, ${C.reward.days} days` : "no coupon for a review"}</span></a></div>
+  <p class="muted sm rmintro">${C.delay} day${C.delay === 1 ? "" : "s"} after an order is <b>Delivered</b>, it shows here and on the Dashboard. Check the message and send it. The customer opens their own link (no login needed), gives stars to the products of that order and gets ${C.on ? `a one-time code for <b>${esc(reward)}</b> off, on the screen and by SMS. The code works only with their mobile number` : "a thank-you"}. Reviews show on the product pages as a verified buyer.</p>
+  <div class="chips">${RVT.map(([k, l]) => `<button type="button" class="chip ${F.tab === k ? "on" : ""}" data-vtab="${k}"><b>${R.filter(grp[k]).length}</b>${l}</button>`).join("")}</div>
+  <div class="filters"><input class="in" type="search" placeholder="Search name, phone, order…" value="${esc(F.q)}" data-vf="q" aria-label="Search"></div>
+  <div class="panel tablewrap">${L.length ? `<table class="rmtab"><thead><tr><th>Customer</th><th>Delivered</th><th></th><th></th></tr></thead><tbody>${rows}</tbody></table>` : `<p class="muted pad">Nothing here.</p>`}</div>`;
+};
+async function rvSendForm(id) {
+  const r = (S.rv?.reviews || []).find(x => x.id === +id); if (!r) return;
+  let m; try { m = await api("rv_msg", { id: r.id }); } catch (e) { toast(e.message, true); return; }
+  const ph = waNum(r.phone), len = v => `${v.length} letters · ${/[^\x00-\x7F]/.test(v) ? Math.ceil(v.length / 67) : Math.ceil(v.length / 153)} SMS`;
+  modal(`<h2>Ask ${esc(r.cname || r.phone)} for a review</h2>
+    <p class="muted sm">${esc(r.phone)} · order ${esc(r.oid)} · <a href="${esc(m.link)}" target="_blank" rel="noopener">open their review page ↗</a></p>
+    <form data-form="rvsend"><input type="hidden" name="id" value="${r.id}">
+    <label>Message<textarea class="in" name="msg" rows="4" maxlength="600" data-rmmsg>${esc(m.msg)}</textarea><small class="muted" data-rmlen>${len(m.msg)}</small></label>
+    <div class="rmvia">${S.rv.sms ? `<button class="btn">✉ Send SMS</button>` : `<span class="muted sm">SMS is off in the shop (Admin → SMS).</span>`}
+      ${ph ? `<button type="button" class="btn ghost" data-rvvia="whatsapp">WhatsApp</button>` : ""}<button type="button" class="btn ghost" data-rmcopy>Copy</button></div></form>
+    <div class="macts"><span class="muted sm">WhatsApp opens on your phone; the request is then marked as sent.</span><span class="grow"></span><button type="button" class="btn ghost" data-act="close">Cancel</button></div>`);
+}
+function rvCfgForm() {
+  const C = S.rv.cfg, R = C.reward;
+  modal(`<h2>Review request settings</h2><form data-form="rvcfg">
+    <label class="check"><input type="checkbox" name="on" ${C.on ? "checked" : ""}> Give a coupon for a review</label>
+    <div class="fgrid"><label>Coupon<select class="in" name="type">${[["flat", "Taka off"], ["percent", "Percent off"], ["ship", "Free delivery"]].map(([v, t]) => `<option value="${v}" ${R.type === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+      <label>Value<input class="in" type="number" name="value" min="0" step="any" value="${R.value}"></label>
+      <label>Valid for (days)<input class="in" type="number" name="days" min="1" max="180" value="${R.days}"></label>
+      <label>Minimum order (৳)<input class="in" type="number" name="min" min="0" value="${R.min}"></label>
+      <label>Ask after delivery (days)<input class="in" type="number" name="delay" min="0" max="30" value="${C.delay}"></label></div>
+    <label>Message<textarea class="in" name="tpl" rows="3" maxlength="500">${esc(C.tpl)}</textarea></label>
+    <p class="muted sm">You can use {name} (first name), {order}, {reward} and {link} (their own review page; must be in the message).</p>
+    <div class="macts"><span class="grow"></span><button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn">Save</button></div></form>`);
+}
+async function sendAll(kind) {
+  const L = kind === "rm" ? S.rm.reminders.filter(r => r.status === "wait" && r.due <= new Date(Date.parse(S.rm.today + "T00:00:00Z") + S.rm.cfg.before * 864e5).toISOString().slice(0, 10))
+    : S.rv.reviews.filter(r => r.status === "wait" && r.due <= S.rv.today);
+  if (!L.length) return;
+  if (!confirm(kind === "rm" ? `Send the re-order reminder SMS to ${L.length} customer${L.length === 1 ? "" : "s"}?${S.rm.cfg.coupon.on ? " Each gets their own coupon, as set in Re-order reminders → Settings." : ""}` : `Send the review request SMS to ${L.length} customer${L.length === 1 ? "" : "s"}?`)) return;
+  let ok = 0, bad = 0, last = "";
+  for (const r of L) { try { await api(kind === "rm" ? "rm_send" : "rv_send", { id: r.id, via: "sms", make: 1 }); ok++; } catch (e) { bad++; last = e.message; } }
+  toast(`${ok} sent${bad ? `, ${bad} not sent: ${last}` : ""}`, !!bad); rerender();
+}
+async function ormDays(t) {
+  const [id, days, q, name] = t.dataset.ormdays.split("|"), n = prompt(`How many days will it last? (${name}${+q > 1 ? " ×" + q : ""})`, days); if (n === null || !+n) return;
+  const all = confirm(`Use ${Math.max(1, Math.round(+n / +q))} days for every future order of this product too?`);
+  try { await api("rm_edit", { id: +id, days: +n, all }); toast("Saved"); rerender(); } catch (e) { toast(e.message, true); }
+}
+document.addEventListener("click", async e => {
+  const t = e.target.closest("button"); if (!t) return; const d = t.dataset;
+  if (d.rvsend) return rvSendForm(d.rvsend);
+  if (d.rvcfg !== undefined) return rvCfgForm();
+  if (d.vtab) { S.vf.tab = d.vtab; history.replaceState(null, "", "#reviews"); return rerender(); }
+  if (d.rvset) { const [id, st] = d.rvset.split("|"); try { await api("rv_edit", { id: +id, status: st }); toast(st === "closed" ? "Closed: no review request for this one" : "Opened again"); rerender(); } catch (er) { toast(er.message, true); } return; }
+  if (d.rvvia) { const f = t.closest("#modal").querySelector("form"), msg = f.elements.msg.value, r = S.rv.reviews.find(x => x.id === +f.elements.id.value);
+    window.open(`https://wa.me/${waNum(r.phone)}?text=${encodeURIComponent(msg)}`, "_blank", "noopener");
+    try { await api("rv_send", { id: r.id, via: "whatsapp", msg }); closeModal(); toast("Marked as asked"); rerender(); } catch (er) { toast(er.message, true); } return; }
+  if (d.rmall !== undefined) return sendAll("rm");
+  if (d.rvall !== undefined) return sendAll("rv");
+  if (d.ormdays) return ormDays(t);
+});
+document.addEventListener("input", e => { const t = e.target; if (t.dataset && t.dataset.vf) { S.vf[t.dataset.vf] = t.value; clearTimeout(S.vft); S.vft = setTimeout(async () => { await rerender(); const n = $(`[data-vf="${t.dataset.vf}"]`); if (n) { n.focus(); n.selectionStart = n.selectionEnd = n.value.length; } }, 300); } });
+document.addEventListener("submit", async e => {
+  const f = e.target, kind = f.dataset.form; if (kind !== "rvsend" && kind !== "rvcfg") return; e.preventDefault();
+  const btn = e.submitter; if (btn) btn.disabled = true;
+  try {
+    if (kind === "rvsend") { await api("rv_send", { id: +f.elements.id.value, via: "sms", msg: f.elements.msg.value }); closeModal(); toast("SMS sent"); rerender(); }
+    else { const g = n => f.elements[n].value; await api("rv_cfg", { cfg: { on: f.elements.on.checked, delay: +g("delay"), tpl: g("tpl"), reward: { type: g("type"), value: +g("value"), min: +g("min"), days: +g("days") } } }); closeModal(); toast("Saved"); rerender(); }
+  } catch (er) { toast(er.message, true); }
+  if (btn && document.contains(btn)) btn.disabled = false;
+});
 
 /* ---------- staff accounts (owner only) ---------- */
 const PM_PRE = { full: ["Full access", { shop: "all", inv: "all" }], orders: ["Order manager", { shop: ["dashboard", "orders", "customers"], inv: ["orders", "customers", "reorder"] }],
