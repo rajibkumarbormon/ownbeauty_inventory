@@ -819,7 +819,7 @@ V.customers = async params => {
     <td data-l="Last order"><span><a href="#orders" data-oq="${esc(c.lastOid)}">${oDate(c.last)}</a><small class="muted">${c.ago === 0 ? "today" : c.ago + " day" + (c.ago === 1 ? "" : "s") + " ago"}</small></span></td>
     <td data-l="Buys"><small>${c.top.map(esc).join("<br>")}</small></td>
     <td data-l="Offer">${c.lastOffer ? `<small>${c.lastOffer.kind === "vip" ? "VIP offer" : "Win-back"} ${oDate(c.lastOffer.at)} · ${esc(c.lastOffer.via)}${c.lastOffer.coupon ? " · " + esc(c.lastOffer.coupon) : ""}</small>${c.lastOffer.re ? `<small class="st ok">✓ ordered again ${esc(c.lastOffer.re)} · ${tk(c.lastOffer.reTotal)}</small>` : ""}` : ""}</td>
-    <td class="rowacts"><button type="button" class="btn sm" data-crmsend="${esc(c.phone)}|${kindOf(c)}">${kindOf(c) === "vip" ? "VIP offer" : "Win back"}</button><a class="btn sm ghost" href="#orders" data-oq="${esc(c.phone)}" title="Orders">Orders</a></td></tr>`).join("");
+    <td class="rowacts"><button type="button" class="btn sm" data-crmsend="${esc(c.phone)}|${kindOf(c)}" title="${kindOf(c) === "vip" ? "Thank a best customer with a VIP code" : c.sleep ? "No order for a long time: bring them back with a coupon" : "Send a coupon for their next order"}">${kindOf(c) === "vip" ? "VIP offer" : c.sleep ? "Win back" : "Send offer"}</button><a class="btn sm ghost" href="#orders" data-oq="${esc(c.phone)}" title="Orders">Orders</a></td></tr>`).join("");
   const bulkKind = F.tab === "vip" ? "vip" : F.tab === "sleep" ? "winback" : "";
   return `<div class="head"><h1>Customers</h1><div class="acts"><button type="button" class="btn ghost" data-crmcfg>⚙ Settings</button><button type="button" class="btn ghost" data-crmcsv>Download CSV</button></div></div>
   <div class="tiles">
@@ -840,7 +840,7 @@ async function crmSendForm(phone, kind) {
   const C = S.crm.cfg, cp = C[kind], want = S.crmCp ?? true;
   let m; try { m = await api("crm_msg", { phone, name: c.name, kind, coupon: want }); } catch (e) { toast(e.message, true); return; }
   const ph = waNum(phone), offer = cp.type === "percent" ? cp.value + "%" : cp.type === "ship" ? "free delivery" : tk(cp.value);
-  modal(`<h2>${kind === "vip" ? "VIP offer" : "Win back"}: ${esc(c.name || phone)}</h2>
+  modal(`<h2>${kind === "vip" ? "VIP offer" : c.sleep ? "Win back" : "Offer"}: ${esc(c.name || phone)}</h2>
     <p class="muted sm">${esc(phone)} · ${c.orders} order${c.orders === 1 ? "" : "s"} · ${tk(c.spent)} · last ${oDate(c.last)} (${c.ago} days ago)</p>
     <label class="check"><input type="checkbox" data-crmcp="${esc(phone)}|${kind}" ${want ? "checked" : ""}> Personal coupon (${esc(offer)} off, valid ${cp.days} days${cp.min ? `, on orders over ${tk(cp.min)}` : ""})</label>
     ${m.code ? `<p class="cpcode">Coupon <b>${esc(m.code)}</b> <small class="muted">valid till ${fmtDay(m.exp)} · for one order · not shown on the shop's offer page</small></p>` : ""}

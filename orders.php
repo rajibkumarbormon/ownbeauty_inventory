@@ -310,9 +310,20 @@ function inv_offers_sync(array $orders): void {
     foreach (array_reverse($by[$r['phone']] ?? []) as $o) if (inv_ms((string)($o['date'] ?? '')) > (int)$r['sent_at']) { $upd->execute([$o['id'], (float)($o['total'] ?? 0), inv_ms((string)$o['date']), $r['id']]); break; }
 }
 /** The offer message for one customer ($kind 'winback' or 'vip'), with a new personal coupon when asked. */
+/** A code made earlier for this customer (the offer window was opened but nothing was sent): use it again instead of making another. */
+function inv_crm_unsent(string $phone, string $kind): ?array {
+  $used = []; $s = inv_pdo()->prepare("SELECT coupon FROM inv_offers WHERE phone=? AND coupon<>''"); $s->execute([$phone]); foreach ($s->fetchAll() as $r) $used[$r['coupon']] = 1;
+  $label = $kind === 'vip' ? 'VIP: ' : 'Win-back: ';
+  foreach (inv_docs('coupons') as $code => $c) {
+    if (isset($used[$code]) || ($c['phone'] ?? '') !== $phone || ($c['by'] ?? '') !== 'inventory' || empty($c['active']) || !str_starts_with((string)($c['note'] ?? ''), $label)) continue;
+    if ((string)($c['exp'] ?? '') < gmdate('Y-m-d', time() + 6 * 3600 + 3 * 86400)) continue;   // not one that ends within 3 days
+    return ['code' => (string)$code, 'exp' => (string)$c['exp'], 'type' => (string)$c['type'], 'value' => (float)$c['value']];
+  }
+  return null;
+}
 function inv_crm_message(string $phone, string $cname, string $kind, bool $withCoupon): array {
   $cfg = inv_crm_cfg(); $cp = null;
-  if ($withCoupon) $cp = inv_coupon_make($phone, $cname, $cfg[$kind], $kind === 'vip' ? 'VIP' : 'Win-back');
+  if ($withCoupon) $cp = inv_crm_unsent($phone, $kind) ?? inv_coupon_make($phone, $cname, $cfg[$kind], $kind === 'vip' ? 'VIP' : 'Win-back');
   $store = inv_doc('config', 'store') ?? []; $first = trim(explode(' ', trim($cname))[0] ?? '') ?: 'there';
   $v = ['{name}' => $first, '{link}' => rtrim(SHOP_URL, '/'), '{hotline}' => (string)($store['hotline'] ?? ''), '{code}' => $cp['code'] ?? '',
     '{offer}' => $cp ? inv_offer_text($cp['type'], $cp['value']) : '', '{until}' => $cp ? date('j M', strtotime($cp['exp'])) : ''];
