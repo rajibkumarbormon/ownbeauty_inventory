@@ -59,6 +59,8 @@ function inv_schema(): void {
   }
   inv_meta_set('inv_schema', '1');
 }
+/** The shop runs the wholesale auto sync while people visit it: it finds this folder through the shared database. */
+function inv_remember_dir(): void { if (inv_meta_get('inv_dir') !== __DIR__) inv_meta_set('inv_dir', __DIR__); }
 
 // ---------------- the shop's documents (products, purchase prices) ----------------
 function inv_doc(string $col, string $id): ?array {
@@ -190,6 +192,16 @@ function inv_json($x, int $code = 200): void {
   header('Content-Type: application/json; charset=utf-8');
   header('Cache-Control: no-store');
   echo json_encode($x, JSON_UNESCAPED_UNICODE);
+  exit;
+}
+/** Send the answer now and go on working (the browser does not wait). */
+function inv_json_then($x, callable $after): void {
+  ignore_user_abort(true);
+  $body = json_encode($x, JSON_UNESCAPED_UNICODE);
+  http_response_code(200); header('Content-Type: application/json; charset=utf-8'); header('Cache-Control: no-store'); header('Content-Length: ' . strlen($body)); header('Connection: close');
+  echo $body;
+  if (function_exists('fastcgi_finish_request')) fastcgi_finish_request(); elseif (function_exists('litespeed_finish_request')) litespeed_finish_request(); else { @ob_end_flush(); @flush(); }
+  try { $after(); } catch (Throwable $e) { error_log('Own Beauty Inventory (after answer): ' . $e->getMessage()); }
   exit;
 }
 function inv_h(string $s): string { return htmlspecialchars($s, ENT_QUOTES, 'UTF-8'); }

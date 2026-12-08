@@ -4,7 +4,7 @@ define('INV', 1);
 require __DIR__ . '/lib.php';
 header('X-Robots-Tag: noindex, nofollow');
 header('Cache-Control: no-store');
-inv_schema();
+inv_schema(); inv_remember_dir();
 if (!inv_user()) { header('Location: ./login.php'); exit; }
 $v = fn($f) => $f . '?v=' . @filemtime(__DIR__ . '/' . $f);
 ?><!doctype html>
@@ -27,6 +27,7 @@ $v = fn($f) => $f . '?v=' . @filemtime(__DIR__ . '/' . $f);
     <a href="#scan" data-r="scan"><span>▥</span>Scan barcode</a>
     <a href="#purchases" data-r="purchases"><span>⬇</span>Purchases</a>
     <a href="#suppliers" data-r="suppliers"><span>☖</span>Suppliers</a>
+    <a href="#wholesale" data-r="wholesale"><span>⇄</span>Wholesale sync</a>
     <a href="#report" data-r="report"><span>▤</span>Reports</a>
     <a href="#history" data-r="history"><span>↻</span>Stock history</a>
   </nav>

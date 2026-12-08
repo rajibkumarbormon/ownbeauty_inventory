@@ -419,6 +419,145 @@ async function csvUpload(file) {
   toast(`${n} product${n === 1 ? "" : "s"} changed${miss.length ? `, ${miss.length} row${miss.length === 1 ? "" : "s"} not matched (row ${miss.slice(0, 5).join(", ")}${miss.length > 5 ? "…" : ""})` : ""}. Check them, then press Save changes.`, !!miss.length);
 }
 
+/* ---------- wholesale shop link (wholesalemart.bd) ---------- */
+const wsAgo = t => { if (!t) return "never"; const s = Math.max(0, Date.now() / 1000 - t); return s < 60 ? "just now" : s < 3600 ? Math.round(s / 60) + " min ago" : s < 86400 ? Math.round(s / 3600) + " h ago" : when(t * 1000); };
+const wsReady = c => c.mode === "feed" ? !!c.url : !!c.site;
+async function wsLoad() { S.ws = await api("wscfg"); S.wsD = null; S.wsDirty = false; }
+V.wholesale = async () => {
+  await loadProducts();
+  if (!S.ws) await wsLoad();
+  if (!S.wsSugg) S.wsSugg = (await api("wssugg")).sugg || [];
+  const C = S.ws.cfg, D = S.wsD || (S.wsD = JSON.parse(JSON.stringify(C))), last = S.ws.last || null, log = S.ws.log || [], site = D.mode !== "feed";
+  const on = D.on && wsReady(D), running = S.ws.running || S.wsBusy === "sync";
+  const linked = S.products.filter(p => p.wk).map(p => ({ p, ws: p.ws || null, v: vals(p) }));
+  const lq = (S.wsQ || "").toLowerCase(), shown = linked.filter(x => !lq || [x.p.n, x.p.b, x.p.wk, x.ws && x.ws.n].join(" ").toLowerCase().includes(lq));
+  const warn = linked.filter(x => x.ws && x.ws.price && x.ws.price >= x.v.sale);
+  const sugg = S.wsSugg.filter(x => { const p = S.byId[x.id]; return p && !p.wk && !(p.rej || []).includes(x.k); });
+  const sn = S.wsSN || 30, items = S.wsItems;
+  const sw = (k, t, s) => `<label class="wsopt"><input type="checkbox" data-wssw="${k}" ${D[k] ? "checked" : ""}><span><b>${t}</b><small class="muted">${s}</small></span></label>`;
+  const tile = (label, value, sub, cls = "") => `<div class="tile ${cls}"><small>${label}</small><b>${value}</b>${sub ? `<span>${sub}</span>` : ""}</div>`;
+  return `<div class="head"><h1>Wholesale sync</h1><div class="acts"><button type="button" class="btn" data-wsa="sync" ${wsReady(C) && !running ? "" : "disabled"}>${running ? "Syncing… about a minute" : "Sync now"}</button></div></div>
+  <div class="tiles">
+    ${tile("Auto sync", on ? "On" : "Off", on ? `every ${D.every < 60 ? D.every + " min" : D.every / 60 + " h"}` : "switched off", on ? "good" : "")}
+    ${tile("Last sync", running ? "Running…" : last ? wsAgo(last.at) : "Never", running ? "takes about a minute" : last ? (last.ok ? `${last.items} in-stock items read` : "failed") : "press Sync now", last && !last.ok ? "warn" : "")}
+    ${tile("Linked products", linked.length, sugg.length ? `${sugg.length} suggestions to check` : "of " + S.products.length)}
+    ${tile("Wholesale prices", last && last.ok ? (last.priced ? "Reading" : "Not visible") : "—", warn.length ? `${warn.length} selling at or below wholesale` : last && last.ok && site && !last.priced ? "save your member login" : "none below wholesale", warn.length || (last && last.ok && site && !last.priced) ? "warn" : "")}
+  </div>
+  ${last && !last.ok ? `<div class="notice"><b>Last sync failed:</b> ${esc(last.error || "")}</div>` : ""}
+  ${last && last.ok && last.note ? `<div class="notice">${esc(last.note)}</div>` : ""}
+  ${last && last.ok && last.complete === false ? `<div class="notice">Some wholesale pages could not be read last time (${last.okPages} of ${last.pages}), so no product was marked out of stock. It tries again at the next sync.</div>` : ""}
+
+  <section class="panel wsset"><div class="ph"><h2>Connect wholesalemart.bd</h2><label class="wsopt"><input type="checkbox" data-wssw="on" ${D.on ? "checked" : ""}><span><b>Auto sync</b></span></label></div>
+    <p class="muted sm">The inventory reads your wholesale shop by itself. Our products and selling prices stay separate; only the purchase price and stock status follow the wholesale shop.</p>
+    <div class="chips">${[["site", "Read the wholesale website (recommended)"], ["feed", "Feed from a developer"]].map(([k, l]) => `<button type="button" class="chip ${(k === "site") === site ? "on" : ""}" data-wsmode="${k}">${l}</button>`).join("")}</div>
+    ${site ? `<p class="muted sm">Nothing to change on wholesalemart.bd. Stock comes from its product list (only in-stock products are listed there). To read <b>wholesale prices</b>, add the email and password of an <b>approved member</b> account.</p>
+    <div class="fgrid"><label class="f"><span>Wholesale shop address</span><input class="in" data-wsf="site" value="${esc(D.site || "")}" placeholder="https://wholesalemart.bd" inputmode="url" autocomplete="off"></label>
+      <label class="f"><span>Member email</span><input class="in" type="email" data-wsf="user" value="${esc(D.user || "")}" placeholder="you@example.com" autocomplete="off"></label>
+      <label class="f"><span>Password ${C.hasPass ? `<small class="muted">saved</small>` : ""}</span><input class="in" type="password" data-wsf="pass" value="" placeholder="${C.hasPass ? "Leave empty to keep it" : "Member password"}" autocomplete="new-password">
+        ${C.hasPass ? `<label class="lbl"><input type="checkbox" data-wssw="clearPass" ${D.clearPass ? "checked" : ""}> Remove the saved password</label>` : ""}</label></div>`
+    : `<div class="fgrid"><label class="f"><span>Feed address</span><input class="in" data-wsf="url" value="${esc(D.url || "")}" placeholder="https://wholesalemart.bd/api/ownbeauty/feed" inputmode="url" autocomplete="off"></label>
+      <label class="f"><span>API key ${C.hasKey ? `<small class="muted">saved ${esc(C.keyHint)}</small>` : ""}</span><input class="in" type="password" data-wsf="key" value="" placeholder="${C.hasKey ? "Leave empty to keep the saved key" : "Paste the key"}" autocomplete="new-password">
+        ${C.hasKey ? `<label class="lbl"><input type="checkbox" data-wssw="clearKey" ${D.clearKey ? "checked" : ""}> Remove the saved key</label>` : ""}</label></div>`}
+    <label class="f" style="max-width:260px"><span>Check every</span><select class="in" data-wsf="every">${[15, 30, 60, 180, 360, 720, 1440].map(m => `<option value="${m}" ${+D.every === m ? "selected" : ""}>${m < 60 ? m + " minutes" : m / 60 + " hour" + (m > 60 ? "s" : "")}</option>`).join("")}</select></label>
+    <div class="wsopts">${sw("cost", "Wholesale price = purchase price", "Fills the purchase price so profit is always right.")}
+      ${sw("out", "Out at wholesale → out of stock here", "When the wholesale shop runs out, the product shows as out of stock. When it comes back, your old quantity returns.")}
+      ${sw("autoName", "Link products by name by themselves", "Same brand, same size and nearly the same name. Unsure ones come to you as suggestions.")}
+      ${sw("autoSku", "Link products with the same SKU / code", "When our SKU is the same as the wholesale code.")}
+      ${site ? "" : sw("qty", "Use the wholesale quantity as our quantity", "For products you don't keep yourself. Overrides the out-of-stock option.")}</div>
+    <div class="macts"><button class="btn" type="button" data-wsa="save" ${S.wsBusy ? "disabled" : ""}>${S.wsBusy === "save" ? "Saving…" : "Save settings"}</button>${S.wsDirty ? `<span class="muted sm">Not saved yet</span>` : ""}</div>
+    ${site ? "" : `<details class="wsdev"><summary>Instant update (webhook) and feed format for your developer</summary>
+      <p class="muted sm">When a price or stock changes on the wholesale shop, it can call this address so the inventory updates at once:</p>
+      <div class="linkrow"><input class="in grow" readonly value="${esc(C.hookUrl || "")}" aria-label="Webhook address" style="font:12.5px monospace"><button class="btn ghost sm" type="button" data-wsa="copyhook">Copy</button><button class="btn ghost sm" type="button" data-wsa="newhook">New address</button></div>
+      <pre class="wspre">{"products":[{"sku":"OB-1023","name":"COSRX Snail Mucin 96% Essence 100ml","brand":"COSRX","wholesale_price":1150,"stock":42,"in_stock":true}]}</pre></details>`}
+  </section>
+
+  ${sugg.length ? `<section class="panel"><div class="ph"><h2>Check these matches (${sugg.length})</h2><button class="btn ghost sm" type="button" data-wsa="okall">Same: all ${Math.min(sn, sugg.length)} shown</button></div>
+    <p class="muted sm">These look like the same product but we are not sure. Press <b>Same</b> to link, or <b>Not same</b> so it is never suggested again.</p>
+    <div class="wssugg">${sugg.slice(0, sn).map(x => { const p = S.byId[x.id]; return `<div class="wssg"><div><small class="muted">Ours</small><b>${esc(p.n)}</b></div><div><small class="muted">Wholesale · ${Math.round(x.s * 100)}% alike</small><b>${esc(x.n)}</b></div>
+      <div class="rowacts"><button class="btn sm" type="button" data-wsok="${esc(x.id)}|${esc(x.k)}">Same</button><button class="btn ghost sm" type="button" data-wsno="${esc(x.id)}|${esc(x.k)}">Not same</button></div></div>`; }).join("")}</div>
+    ${sugg.length > sn ? `<button class="btn ghost sm" type="button" data-wsa="more">Show more (${sugg.length - sn} left)</button>` : ""}</section>` : ""}
+
+  ${warn.length ? `<section class="panel"><div class="ph"><h2>Selling at or below the wholesale price</h2></div><ul class="list">${warn.map(x => `<li><span class="grow"><b>${esc(x.p.n)}</b></span><span>wholesale <b>${tk(x.ws.price)}</b> · ours <b class="neg">${tk(x.v.sale)}</b></span></li>`).join("")}</ul><p class="muted sm">Change the selling price in <a href="#stock">Stock &amp; prices</a>.</p></section>` : ""}
+
+  ${last && last.ok ? `<section class="panel"><div class="ph"><h2>Last sync · ${esc(wsAgo(last.at))}</h2></div><p class="muted sm">${last.items} in-stock items on the wholesale shop · ${last.linked} of our products linked · ${last.products} updated${last.mode === "site" ? ` · prices ${last.priced ? "read" : "not visible"}` : ""} · ${last.secs}s${last.why === "manual" ? " · started by you" : last.why === "webhook" ? " · started by the wholesale shop" : ""}</p>
+    ${last.sample && last.sample.length ? `<p class="muted sm">Prices read, for example: ${last.sample.map(x => `${esc(x.n)} <b>${tk(x.price)}</b>`).join(" · ")}. If these are not the wholesale prices you see when logged in, check the member login.</p>` : ""}
+    ${last.changes && last.changes.length ? `<ul class="wslog">${last.changes.slice(0, 40).map(c => `<li>${esc(c)}</li>`).join("")}${last.changes.length > 40 || last.more ? `<li class="muted">…and ${last.changes.length - 40 + (last.more || 0)} more</li>` : ""}</ul>` : `<p class="muted sm">Nothing changed.</p>`}</section>` : ""}
+
+  <section class="panel"><div class="ph"><h2>Linked products (${linked.length})</h2><input class="in" type="search" data-wsq placeholder="Search linked products" value="${esc(S.wsQ || "")}" style="max-width:240px" aria-label="Search linked products"></div>
+    <form data-form="wslink" class="wslink"><input class="in" name="p" list="wsPL" placeholder="Our product (type to search)" autocomplete="off" aria-label="Our product"><input class="in" name="k" list="wsKL" placeholder="Wholesale product (type to search)" autocomplete="off" aria-label="Wholesale product"><button class="btn sm">Link</button></form>
+    <datalist id="wsPL">${S.products.map(p => `<option value="${esc(p.n)} [${esc(p.id)}]">`).join("")}</datalist>
+    <datalist id="wsKL">${(items || []).map(it => `<option value="${esc(it.n || it.k)} [${esc(it.k)}]">${it.used ? "already linked" : ""}</option>`).join("")}</datalist>
+    <p class="muted sm">${items ? `${items.length} wholesale products, ${items.filter(i => !i.used).length} not linked to any of ours.` : `<button type="button" class="btn ghost sm" data-wsa="items">Load the wholesale product list</button> to link one by hand.`}</p>
+    ${linked.length ? `<div class="tablewrap"><table class="wstab"><thead><tr><th>Our product</th><th>Wholesale product</th><th>Wholesale price</th><th>Our price</th><th>Wholesale stock</th><th></th></tr></thead><tbody>
+      ${shown.slice(0, 200).map(x => `<tr><td class="name"><b>${esc(x.p.n)}</b><small class="muted">${esc(x.p.b || "")}${x.p.wauto ? " · linked automatically" : ""}</small></td><td data-l="Wholesale"><small>${esc(x.ws && x.ws.n || x.p.wk)}</small></td>
+        <td data-l="Wholesale price" class="n">${x.ws && x.ws.price ? tk(x.ws.price) : "—"}</td><td data-l="Our price" class="n">${tk(x.v.sale)}</td>
+        <td data-l="Stock">${!x.ws ? `<span class="st low">Next sync</span>` : x.ws.missing ? `<span class="st low">Not read</span>` : `<span class="st ${x.ws.in ? "ok" : "out"}">${x.ws.in ? "In stock" : "Out"}${x.ws.in && x.ws.stock != null ? " · " + num(x.ws.stock) : ""}</span>`}</td>
+        <td class="rowacts"><button class="btn ghost sm" type="button" data-wsunlink="${esc(x.p.id)}">Unlink</button></td></tr>`).join("")}</tbody></table></div>${shown.length > 200 ? `<p class="muted sm">Showing 200 of ${shown.length}. Search to find others.</p>` : ""}`
+      : `<p class="muted">No products are linked yet. Press <b>Save settings</b> and then <b>Sync now</b>: products with the same brand, size and name link by themselves.</p>`}</section>
+
+  ${log.length ? `<section class="panel"><div class="ph"><h2>Change history</h2></div>${log.map(l => `<details class="wshist"><summary><b>${esc(wsAgo(l.at))}</b> · ${l.n} change${l.n === 1 ? "" : "s"}${l.why === "webhook" ? " · instant" : l.why === "manual" ? " · by you" : " · automatic"}</summary><ul class="wslog">${(l.changes || []).map(c => `<li>${esc(c)}</li>`).join("")}</ul></details>`).join("")}</section>` : ""}`;
+};
+async function wsSave(extra) {
+  if (S.wsBusy) return; S.wsBusy = "save"; rerender();
+  try { const r = await api("wscfg", { save: 1, cfg: { ...S.wsD, ...(extra || {}) } }); S.ws = r; S.wsD = null; S.wsDirty = false; toast(extra && extra.newHook ? "New webhook address made" : "Wholesale settings saved"); }
+  catch (e) { toast(e.message, true); }
+  S.wsBusy = ""; rerender();
+}
+async function wsSync() {
+  if (S.wsBusy) return; if (S.wsDirty) { toast("Save the settings first", true); return; }
+  S.wsBusy = "sync"; rerender();
+  const before = (S.ws.last || {}).at || 0;
+  try { const r = await api("wssync", {}); if (r.error) throw new Error(r.error); if (r.running) toast("A sync is already running"); }
+  catch (e) { toast(e.message, true); S.wsBusy = ""; rerender(); return; }
+  for (let i = 0; i < 60; i++) {
+    await new Promise(f => setTimeout(f, 5000));
+    try { const w = await api("wscfg"); if (w.last && w.last.at > before && !w.running) { const D = S.wsD, dirty = S.wsDirty; S.ws = w; S.wsD = dirty ? D : null; break; } } catch (e) { }
+  }
+  S.wsBusy = ""; const L = S.ws.last || {};
+  toast(L.at > before ? (L.ok ? `Sync done: ${L.products} product${L.products === 1 ? "" : "s"} updated${L.newLinks ? `, ${L.newLinks} linked` : ""}` : (L.error || "Sync failed")) : "Still running — look again in a minute", L.at > before && !L.ok);
+  S.wsItems = null; S.wsSugg = null; await loadProducts(true); if (route().name === "wholesale") rerender();
+}
+async function wsDo(a, id, k) { await api(a, { id, k }); }
+async function wsLink(id, k, quiet) {
+  if (!S.byId[id]) { toast("Pick one of our products from the list", true); return false; }
+  if (!String(k || "").trim()) { toast("Pick the wholesale product", true); return false; }
+  try { await wsDo("wslink", id, String(k).trim()); if (!quiet) toast("Linked. Price and stock come at the next sync."); return true; } catch (e) { toast(e.message, true); return false; }
+}
+async function wsAfter() { await loadProducts(true); rerender(); }
+
+document.addEventListener("input", e => {
+  const t = e.target, d = t.dataset || {};
+  if (d.wsf && S.wsD) { S.wsD[d.wsf] = t.value; if (!S.wsDirty) { S.wsDirty = true; const m = $(".wsset .macts"); m && !$(".muted", m) && m.insertAdjacentHTML("beforeend", `<span class="muted sm">Not saved yet</span>`); } }
+  else if ("wsq" in d) { S.wsQ = t.value; clearTimeout(S.wsQt); S.wsQt = setTimeout(async () => { await rerender(); const n = $("[data-wsq]"); if (n) { n.focus(); n.selectionStart = n.selectionEnd = n.value.length; } }, 250); }
+});
+document.addEventListener("change", e => {
+  const t = e.target, d = t.dataset || {};
+  if (d.wssw && S.wsD) { S.wsD[d.wssw] = t.checked; S.wsDirty = true; rerender(); }
+  else if (d.wsf && S.wsD && t.tagName === "SELECT") { S.wsD[d.wsf] = t.value; S.wsDirty = true; rerender(); }
+});
+document.addEventListener("click", async e => {
+  const el = e.target.closest && e.target.closest("[data-wsa],[data-wsunlink],[data-wsmode],[data-wsok],[data-wsno]"); if (!el) return; const d = el.dataset;
+  if (d.wsa === "save") wsSave();
+  else if (d.wsa === "sync") wsSync();
+  else if (d.wsa === "items") { try { S.wsItems = (await api("wsitems")).items || []; if (!S.wsItems.length) toast("Nothing yet — press Sync now first"); } catch (er) { toast(er.message, true); } rerender(); }
+  else if (d.wsa === "newhook") { if (confirm("Make a new webhook address? The old one stops working, so give the new one to wholesalemart.bd.")) wsSave({ newHook: 1 }); }
+  else if (d.wsa === "copyhook") { const v = S.ws && S.ws.cfg.hookUrl || ""; (navigator.clipboard ? navigator.clipboard.writeText(v) : Promise.reject()).then(() => toast("Copied"), () => toast(v)); }
+  else if (d.wsmode && S.wsD) { S.wsD.mode = d.wsmode; S.wsDirty = true; rerender(); }
+  else if (d.wsok) { const [id, k] = d.wsok.split("|"); if (await wsLink(id, k, true)) { toast("Linked"); wsAfter(); } }
+  else if (d.wsno) { const [id, k] = d.wsno.split("|"); try { await wsDo("wsreject", id, k); wsAfter(); } catch (er) { toast(er.message, true); } }
+  else if (d.wsa === "more") { S.wsSN = (S.wsSN || 30) + 30; rerender(); }
+  else if (d.wsa === "okall") {
+    const L = $$("[data-wsok]").map(b => b.dataset.wsok.split("|")); if (!L.length || !confirm(`Link all ${L.length} shown matches?`)) return;
+    let n = 0; for (const [id, k] of L) if (await wsLink(id, k, true)) n++; toast(`${n} linked`); wsAfter();
+  }
+  else if (d.wsunlink) { if (!confirm("Unlink this product from the wholesale shop?")) return; try { await wsDo("wsunlink", d.wsunlink); toast("Unlinked. It won't link automatically again."); wsAfter(); } catch (er) { toast(er.message, true); } }
+});
+document.addEventListener("submit", async e => {
+  const f = e.target; if (f.dataset.form !== "wslink") return; e.preventDefault();
+  const m = /\[([^\]]+)\]\s*$/.exec(f.p.value), k = /\[([^\]]+)\]\s*$/.exec(f.k.value);
+  if (await wsLink(m ? m[1] : "", k ? k[1] : f.k.value)) wsAfter();
+});
+
 /* ---------- router ---------- */
 function route() {
   const h = location.hash.slice(1) || "dashboard", [path, qs] = h.split("?");

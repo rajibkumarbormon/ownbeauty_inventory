@@ -29,7 +29,8 @@ try {
       $out[] = ['id' => (string)$id, 'n' => inv_name($p), 'b' => (string)($p['b'] ?? ''), 'c' => (string)($p['c'] ?? ''), 'sku' => (string)($p['sku'] ?? ''),
         'img' => (string)($p['img'] ?? ''), 'reg' => max($o, $pp), 'disc' => $o > $pp ? $pp : null, 'qty' => (int)($p['stock'] ?? 0), 'sold' => (int)($p['sold'] ?? 0),
         'cost' => isset($iv['cost']) && $iv['cost'] !== '' ? (float)$iv['cost'] : null, 'bc' => (string)($iv['bc'] ?? ''), 'wsOut' => !empty($p['wsOut']),
-        'ws' => !empty($iv['wk']) ? ['price' => $iv['ws']['price'] ?? null, 'in' => $iv['ws']['in'] ?? null] : null];
+        'wk' => (string)($iv['wk'] ?? ''), 'wauto' => !empty($iv['auto']), 'rej' => array_values((array)($iv['rej'] ?? [])),
+        'ws' => !empty($iv['wk']) && !empty($iv['ws']) ? $iv['ws'] : null];
     }
     usort($out, fn($x, $y) => strcasecmp($x['n'], $y['n']));
     inv_json(['products' => $out, 'low' => INV_LOW, 'shop' => SHOP_URL]);
@@ -63,6 +64,66 @@ try {
       } catch (Throwable $e) { $errors[] = $e instanceof RuntimeException ? $e->getMessage() : "$id: could not be saved"; if (!$e instanceof RuntimeException) error_log('Inventory save: ' . $e->getMessage()); }
     }
     inv_json(['ok' => !$errors, 'saved' => $done, 'errors' => $errors]);
+  }
+
+  // ---- wholesale shop link (settings, passwords and keys stay on the server) ----
+  case 'wscfg': {
+    require_once __DIR__ . '/wholesale.php';
+    $c = ws_cfg();
+    if ($post && !empty($in['save'])) {
+      $n = (array)($in['cfg'] ?? []);
+      foreach (['on', 'cost', 'out', 'qty', 'autoSku', 'autoName'] as $k) $c[$k] = !empty($n[$k]);
+      $c['mode'] = ($n['mode'] ?? '') === 'feed' ? 'feed' : 'site';
+      $c['site'] = rtrim(mb_substr(trim((string)($n['site'] ?? 'https://wholesalemart.bd')), 0, 200), '/');
+      if (!preg_match('#^https://[a-z0-9.-]+$#i', $c['site'])) inv_json(['error' => 'The wholesale shop address must look like https://wholesalemart.bd'], 422);
+      $c['user'] = mb_substr(trim((string)($n['user'] ?? '')), 0, 160);
+      if ((string)($n['pass'] ?? '') !== '') $c['pass'] = (string)$n['pass'];
+      if (!empty($n['clearPass'])) $c['pass'] = '';
+      $c['url'] = mb_substr(trim((string)($n['url'] ?? '')), 0, 600);
+      if ($c['url'] !== '' && !preg_match('#^https://#i', $c['url'])) inv_json(['error' => 'The feed address must start with https://'], 422);
+      $c['every'] = max(5, min(1440, (int)($n['every'] ?? 30)));
+      if (trim((string)($n['key'] ?? '')) !== '') $c['key'] = trim((string)$n['key']);
+      if (!empty($n['clearKey'])) $c['key'] = '';
+      if (!empty($n['newHook'])) $c['hook'] = bin2hex(random_bytes(16));
+      inv_meta_set('ws_cfg', json_encode($c));
+    }
+    $pub = $c; $pub['hasKey'] = $c['key'] !== ''; $pub['keyHint'] = $c['key'] ? str_repeat('•', 6) . substr($c['key'], -4) : ''; $pub['key'] = '';
+    $pub['hasPass'] = $c['pass'] !== ''; $pub['pass'] = '';
+    $https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
+    $pub['hookUrl'] = ($https ? 'https' : 'http') . '://' . ($_SERVER['HTTP_HOST'] ?? 'inventory.ownbeauty.com.bd') . '/wholesale.php?key=' . $c['hook']; unset($pub['hook']);
+    inv_json(['cfg' => $pub, 'running' => (int)(inv_meta_get('ws_lock') ?? 0) > time() - 300, 'last' => json_decode((string)(inv_meta_get('ws_last') ?? ''), true), 'log' => json_decode((string)(inv_meta_get('ws_log') ?? ''), true) ?: []]);
+  }
+
+  case 'wssync': {   // reading the whole wholesale shop takes about a minute: answer now, sync after
+    if (!$post) break;
+    require_once __DIR__ . '/wholesale.php';
+    if ((int)(inv_meta_get('ws_lock') ?? 0) > time() - 300) inv_json(['started' => false, 'running' => true]);
+    if (!ws_ready(ws_cfg())) inv_json(['started' => false, 'error' => 'Add the wholesale shop address first.']);
+    session_write_close();
+    inv_json_then(['started' => true], function () { @set_time_limit(300); ws_sync('manual'); });
+  }
+
+  case 'wsitems': inv_json(['items' => json_decode((string)(inv_meta_get('ws_items') ?? ''), true) ?: []]);
+  case 'wssugg': inv_json(['sugg' => json_decode((string)(inv_meta_get('ws_sugg') ?? ''), true) ?: []]);
+
+  case 'wslink': case 'wsreject': case 'wsunlink': {   // link one of our products to a wholesale product, say "not the same", or unlink
+    if (!$post) break;
+    $id = $str($in['id'] ?? '', 191); $p = inv_doc('products', $id);
+    if ($p === null) inv_json(['error' => 'Pick one of our products from the list.'], 404);
+    $iv = inv_doc('inv', $id) ?? [];
+    if ($a === 'wslink') {
+      $k = $str($in['k'] ?? '', 200); if ($k === '') inv_json(['error' => 'Pick the wholesale product.'], 400);
+      $iv['wk'] = $k; unset($iv['noLink'], $iv['auto'], $iv['ws']);
+    } elseif ($a === 'wsreject') {
+      $iv['rej'] = array_slice(array_values(array_unique(array_merge((array)($iv['rej'] ?? []), [$str($in['k'] ?? '', 200)]))), -20);
+    } else {
+      $bak = $iv['bak'] ?? null;
+      if (!empty($iv['wk'])) $iv['rej'] = array_slice(array_values(array_unique(array_merge((array)($iv['rej'] ?? []), [strtolower((string)$iv['wk'])]))), -20);
+      unset($iv['wk'], $iv['ws'], $iv['auto'], $iv['bak']); $iv['noLink'] = 1;
+      if (!empty($p['wsOut'])) inv_stock($id, 'set', (int)$bak, 'adjust', 'Unlinked from wholesale: quantity back');
+    }
+    inv_doc_put('inv', $id, $iv);
+    inv_json(['ok' => true]);
   }
 
   case 'barcode': {   // give a product its barcode (or remove it)
@@ -241,7 +302,7 @@ try {
   }
 
   case 'me':
-    inv_json(['user' => ['name' => inv_user_label(), 'role' => $u['role']], 'types' => INV_TYPES, 'low' => INV_LOW, 'shop' => SHOP_URL, 'version' => (string)(inv_meta_get('inv_version') ?? '')]);
+    inv_json_then(['user' => ['name' => inv_user_label(), 'role' => $u['role']], 'types' => INV_TYPES, 'low' => INV_LOW, 'shop' => SHOP_URL, 'version' => (string)(inv_meta_get('inv_version') ?? '')], function () { session_write_close(); require_once __DIR__ . '/wholesale.php'; ws_maybe_sync(); });
   }
   inv_json(['error' => 'unknown action'], 400);
 } catch (Throwable $e) {
