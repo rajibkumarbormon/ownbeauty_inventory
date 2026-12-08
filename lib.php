@@ -22,7 +22,7 @@ const INV_BRANCH = 'main';
 const INV_LOW = 10;   // this many or fewer = low stock
 const INV_TYPES = ['in' => 'Stock in', 'out' => 'Stock out', 'sale' => 'Sold (offline)', 'damage' => 'Damaged / expired', 'return' => 'Customer return', 'adjust' => 'Count correction', 'purchase' => 'Purchase', 'order' => 'Online order', 'unorder' => 'Order cancelled (back in stock)'];
 const INV_ORDER_STATUSES = ['Pending', 'Confirmed', 'Shipped', 'Delivered', 'Cancelled'];
-const INV_SCHEMA = '2';
+const INV_SCHEMA = '3';
 
 // ---------------- database ----------------
 function inv_pdo(): PDO {
@@ -54,14 +54,27 @@ function inv_schema(): void {
     $pdo->exec("CREATE TABLE IF NOT EXISTS inv_suppliers (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(120) NOT NULL, phone VARCHAR(40) NOT NULL DEFAULT '', address VARCHAR(255) NOT NULL DEFAULT '', note VARCHAR(255) NOT NULL DEFAULT '', created BIGINT NOT NULL) $t");
     $pdo->exec("CREATE TABLE IF NOT EXISTS inv_purchases (id BIGINT AUTO_INCREMENT PRIMARY KEY, supplier_id INT NULL, supplier VARCHAR(120) NOT NULL DEFAULT '', ref VARCHAR(80) NOT NULL DEFAULT '', day VARCHAR(10) NOT NULL, items LONGTEXT NOT NULL, total DECIMAL(12,2) NOT NULL DEFAULT 0, paid DECIMAL(12,2) NOT NULL DEFAULT 0, note VARCHAR(255) NOT NULL DEFAULT '', user VARCHAR(80) NOT NULL DEFAULT '', created BIGINT NOT NULL, KEY supplier_id (supplier_id), KEY day (day)) $t");
     $pdo->exec("CREATE TABLE IF NOT EXISTS inv_reminders (id BIGINT AUTO_INCREMENT PRIMARY KEY, odoc VARCHAR(191) NOT NULL, oid VARCHAR(64) NOT NULL, pid VARCHAR(191) NOT NULL, pname VARCHAR(255) NOT NULL DEFAULT '', qty INT NOT NULL DEFAULT 1, cname VARCHAR(120) NOT NULL DEFAULT '', phone VARCHAR(20) NOT NULL DEFAULT '', delivered BIGINT NOT NULL, days INT NOT NULL, due VARCHAR(10) NOT NULL, status VARCHAR(12) NOT NULL DEFAULT 'wait', coupon VARCHAR(32) NOT NULL DEFAULT '', sent_at BIGINT NULL, sent_via VARCHAR(12) NOT NULL DEFAULT '', sent_n INT NOT NULL DEFAULT 0, re_oid VARCHAR(64) NOT NULL DEFAULT '', re_total DECIMAL(12,2) NOT NULL DEFAULT 0, re_at BIGINT NULL, note VARCHAR(255) NOT NULL DEFAULT '', user VARCHAR(80) NOT NULL DEFAULT '', created BIGINT NOT NULL, UNIQUE KEY oidpid (oid, pid), KEY due (status, due), KEY phone (phone)) $t");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS inv_offers (id BIGINT AUTO_INCREMENT PRIMARY KEY, phone VARCHAR(20) NOT NULL, cname VARCHAR(120) NOT NULL DEFAULT '', kind VARCHAR(12) NOT NULL, coupon VARCHAR(32) NOT NULL DEFAULT '', via VARCHAR(12) NOT NULL DEFAULT '', sent_at BIGINT NOT NULL, re_oid VARCHAR(64) NOT NULL DEFAULT '', re_total DECIMAL(12,2) NOT NULL DEFAULT 0, re_at BIGINT NULL, user VARCHAR(80) NOT NULL DEFAULT '', KEY phone (phone), KEY sent (sent_at)) $t");
   } else {
     $pdo->exec("CREATE TABLE IF NOT EXISTS inv_moves (id INTEGER PRIMARY KEY AUTOINCREMENT, pid TEXT NOT NULL, type TEXT NOT NULL, qty INTEGER NOT NULL, qty_before INTEGER NOT NULL, qty_after INTEGER NOT NULL, cost REAL NULL, note TEXT NOT NULL DEFAULT '', ref INTEGER NULL, user TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL)");
     $pdo->exec("CREATE INDEX IF NOT EXISTS inv_moves_pid ON inv_moves (pid, created)");
     $pdo->exec("CREATE TABLE IF NOT EXISTS inv_suppliers (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, phone TEXT NOT NULL DEFAULT '', address TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL)");
     $pdo->exec("CREATE TABLE IF NOT EXISTS inv_purchases (id INTEGER PRIMARY KEY AUTOINCREMENT, supplier_id INTEGER NULL, supplier TEXT NOT NULL DEFAULT '', ref TEXT NOT NULL DEFAULT '', day TEXT NOT NULL, items TEXT NOT NULL, total REAL NOT NULL DEFAULT 0, paid REAL NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '', user TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL)");
     $pdo->exec("CREATE TABLE IF NOT EXISTS inv_reminders (id INTEGER PRIMARY KEY AUTOINCREMENT, odoc TEXT NOT NULL, oid TEXT NOT NULL, pid TEXT NOT NULL, pname TEXT NOT NULL DEFAULT '', qty INTEGER NOT NULL DEFAULT 1, cname TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', delivered INTEGER NOT NULL, days INTEGER NOT NULL, due TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'wait', coupon TEXT NOT NULL DEFAULT '', sent_at INTEGER NULL, sent_via TEXT NOT NULL DEFAULT '', sent_n INTEGER NOT NULL DEFAULT 0, re_oid TEXT NOT NULL DEFAULT '', re_total REAL NOT NULL DEFAULT 0, re_at INTEGER NULL, note TEXT NOT NULL DEFAULT '', user TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, UNIQUE (oid, pid))");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS inv_offers (id INTEGER PRIMARY KEY AUTOINCREMENT, phone TEXT NOT NULL, cname TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, coupon TEXT NOT NULL DEFAULT '', via TEXT NOT NULL DEFAULT '', sent_at INTEGER NOT NULL, re_oid TEXT NOT NULL DEFAULT '', re_total REAL NOT NULL DEFAULT 0, re_at INTEGER NULL, user TEXT NOT NULL DEFAULT '')");
   }
   inv_meta_set('inv_schema', INV_SCHEMA);
+}
+/** The next number of a sequence kept in ob_meta 'seq_<name>' (the shop numbers its orders the same way: OB-2001, OB-2002 …). */
+function inv_next_seq(string $name, int $start): int {
+  $pdo = inv_pdo(); $k = 'seq_' . $name;
+  if (inv_mysql()) {
+    $pdo->prepare("INSERT INTO ob_meta (k, v) VALUES (?, ?) ON DUPLICATE KEY UPDATE v = LAST_INSERT_ID(CAST(v AS UNSIGNED) + 1)")->execute([$k, (string)$start]);
+    $n = (int)$pdo->query('SELECT LAST_INSERT_ID()')->fetchColumn(); return $n > 0 ? $n : $start;
+  }
+  $pdo->exec('BEGIN IMMEDIATE');
+  try { $v = inv_meta_get($k); $n = $v === null ? $start : (int)$v + 1; inv_meta_set($k, (string)$n); $pdo->exec('COMMIT'); return $n; }
+  catch (Throwable $e) { $pdo->exec('ROLLBACK'); throw $e; }
 }
 /** The shop runs the wholesale auto sync while people visit it: it finds this folder through the shared database. */
 function inv_remember_dir(): void { if (inv_meta_get('inv_dir') !== __DIR__) inv_meta_set('inv_dir', __DIR__); }

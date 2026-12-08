@@ -24,6 +24,7 @@ $v = fn($f) => $f . '?v=' . @filemtime(__DIR__ . '/' . $f);
   <nav class="side" id="side" aria-label="Sections">
     <a href="#dashboard" data-r="dashboard"><span>◧</span>Dashboard</a>
     <a href="#orders" data-r="orders"><span>☰</span>Orders</a>
+    <a href="#customers" data-r="customers"><span>☺</span>Customers</a>
     <a href="#reorder" data-r="reorder"><span>↺</span>Re-order reminders</a>
     <a href="#stock" data-r="stock"><span>▦</span>Stock &amp; prices</a>
     <a href="#scan" data-r="scan"><span>▥</span>Scan barcode</a>

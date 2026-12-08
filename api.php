@@ -132,17 +132,22 @@ try {
   case 'orders': {
     require_once __DIR__ . '/orders.php';
     $rm = []; foreach (inv_pdo()->query('SELECT oid, pid, due, status FROM inv_reminders') as $r) $rm[$r['oid']][$r['pid']] = ['due' => $r['due'], 'status' => $r['status']];
-    $out = [];
-    foreach (inv_orders() as $o) {
-      $out[] = ['doc' => $o['_doc'], 'id' => (string)$o['id'], 'date' => (string)($o['date'] ?? ''), 'status' => $o['status'], 'name' => (string)($o['name'] ?? ''), 'phone' => (string)($o['phone'] ?? ''),
-        'email' => (string)($o['email'] ?? ''), 'district' => (string)($o['district'] ?? ''), 'addr' => (string)($o['addr'] ?? ''), 'note' => (string)($o['note'] ?? ''),
-        'pay' => (string)($o['pay'] ?? 'cod'), 'trx' => (string)($o['trx'] ?? ''), 'paid' => !empty($o['paid']), 'coupon' => (string)($o['coupon'] ?? ''),
+    $out = []; $s = fn($o, $k) => (string)($o[$k] ?? '');
+    foreach (inv_orders(true) as $o) {
+      $out[] = ['doc' => $o['_doc'], 'id' => (string)$o['id'], 'date' => $s($o, 'date'), 'status' => $o['status'], 'name' => $s($o, 'name'), 'phone' => $s($o, 'phone'),
+        'email' => $s($o, 'email'), 'district' => $s($o, 'district'), 'addr' => $s($o, 'addr'), 'note' => $s($o, 'note'), 'source' => $s($o, 'source'), 'edited' => $s($o, 'edited'),
+        'pay' => $s($o, 'pay') ?: 'cod', 'trx' => $s($o, 'trx'), 'payNo' => $s($o, 'payNo'), 'paid' => !empty($o['paid']), 'coupon' => $s($o, 'coupon'),
+        'courier' => $s($o, 'courier'), 'trk' => $s($o, 'trk'), 'adminNote' => $s($o, 'adminNote'), 'deleted' => $s($o, 'deleted'), 'restocked' => !empty($o['restocked']),
         'sub' => (float)($o['sub'] ?? 0), 'ship' => (float)($o['ship'] ?? 0), 'disc' => (float)($o['disc'] ?? 0), 'total' => (float)($o['total'] ?? 0),
         'items' => array_values(array_map(fn($i) => ['id' => (string)($i['id'] ?? ''), 'n' => (string)($i['n'] ?? ''), 'p' => (float)($i['p'] ?? 0), 'q' => (int)($i['q'] ?? 1), 'shade' => (string)($i['shade'] ?? ''),
           'rm' => $rm[$o['id']][(string)($i['id'] ?? '')] ?? null], (array)($o['items'] ?? []))),
         'history' => array_values(array_map(fn($h) => ['s' => (string)($h['s'] ?? ''), 'at' => (string)($h['at'] ?? ''), 'by' => (string)($h['by'] ?? '')], (array)($o['history'] ?? [])))];
     }
-    inv_json(['orders' => $out, 'statuses' => INV_ORDER_STATUSES]);
+    $st = inv_doc('config', 'store') ?? [];
+    $store = ['inside' => (float)($st['inside'] ?? 70), 'sub' => (float)($st['sub'] ?? 100), 'outside' => (float)($st['outside'] ?? 130), 'freeOver' => (float)($st['freeOver'] ?? 0),
+      'hotline' => (string)($st['hotline'] ?? ''), 'email' => (string)($st['email'] ?? ''), 'address' => (string)($st['address'] ?? '')];
+    $sms = false; if (inv_shop_lib()) { $sc = ob_sms_cfg(); $sms = !empty($sc['on']) && ($sc['key'] !== '' || $sc['provider'] === 'custom'); }
+    inv_json(['orders' => $out, 'statuses' => INV_ORDER_STATUSES, 'store' => $store, 'sms' => $sms]);
   }
 
   case 'order_status': {   // as the shop's Orders page: stock out from "Confirmed", back in when cancelled, SMS to the customer as set in the shop
@@ -153,6 +158,117 @@ try {
     if (($in['status'] ?? '') === 'Delivered') inv_rm_sync();
     session_write_close();
     inv_json_then(['ok' => true, 'warn' => $warn], function () use ($before, $after) { if (inv_shop_lib()) ob_after_orders($before, $after, true); });
+  }
+
+  case 'order_op': {   // everything else the shop's Orders page did: payment, courier, edit, new order, trash, SMS
+    if (!$post) break;
+    require_once __DIR__ . '/orders.php';
+    $op = (string)($in['op'] ?? ''); $doc = $str($in['doc'] ?? '', 191); $id = $str($in['id'] ?? '', 64); $warn = []; $hook = true;
+    try {
+      if ($op === 'paid') { $p = !empty($in['paid']); [$before, $after] = inv_order_update($doc, $id, function (&$o) use ($p) { $o['paid'] = $p; }, $p ? 'Payment received' : 'Payment marked unpaid'); }
+      elseif ($op === 'ship') {
+        $c = $str($in['courier'] ?? '', 60); $k = $str($in['trk'] ?? '', 80); $n = $str($in['adminNote'] ?? '', 1000); $cur = null;
+        foreach ((inv_doc('orders', $doc)['list'] ?? []) as $x) if (($x['id'] ?? '') === $id) $cur = $x;
+        $h = ($c !== '' || $k !== '') && ($c !== (string)($cur['courier'] ?? '') || $k !== (string)($cur['trk'] ?? '')) ? trim("Courier: $c $k") : '';
+        [$before, $after] = inv_order_update($doc, $id, function (&$o) use ($c, $k, $n) { $o['courier'] = $c; $o['trk'] = $k; $o['adminNote'] = $n; }, $h); $hook = false;
+      }
+      elseif ($op === 'edit' || $op === 'create') {
+        $f = (array)($in['o'] ?? []); $items = inv_order_lines((array)($f['items'] ?? []));
+        if (!$items) inv_json(['error' => 'An order needs at least one item.'], 422);
+        $phone = $str($f['phone'] ?? '', 30); $name = $str($f['name'] ?? '', 120);
+        if ($name === '' || !inv_phone($phone)) inv_json(['error' => "Add the customer's name and a valid mobile number."], 422);
+        $fields = ['name' => $name, 'phone' => $phone, 'email' => $str($f['email'] ?? '', 190), 'district' => $str($f['district'] ?? '', 60), 'addr' => $str($f['addr'] ?? '', 400),
+          'note' => $str($f['note'] ?? '', 400), 'pay' => in_array($f['pay'] ?? '', ['cod', 'bkash', 'nagad'], true) ? $f['pay'] : 'cod', 'trx' => strtoupper($str($f['trx'] ?? '', 40)), 'items' => $items]
+          + inv_order_totals($items, (float)($f['ship'] ?? 0), (float)($f['disc'] ?? 0));
+        if ($op === 'create') {
+          $st = ($f['status'] ?? '') === 'Confirmed' ? 'Confirmed' : 'Pending'; $now = inv_iso(); $by = inv_user_label();
+          $id = 'OB-' . inv_next_seq('order', 2001); $doc = 'admin-orders';
+          $o = ['id' => $id, 'date' => $now, 'status' => $st, 'source' => 'admin', 'payNo' => '', 'coupon' => ''] + $fields;
+          $o['history'] = array_merge([['s' => 'Pending', 'at' => $now, 'by' => $by]], $st !== 'Pending' ? [['s' => $st, 'at' => $now, 'by' => $by]] : []);
+          $before = inv_doc('orders', $doc); $after = $before ?? []; $after['list'] = array_merge((array)($after['list'] ?? []), [$o]);
+          inv_doc_put('orders', $doc, $after);
+          if (in_array($st, INV_COUNTED, true)) $warn = inv_order_stock([], $items, $id, 'new order');
+        } else {
+          $old = null; [$before, $after, $o] = inv_order_update($doc, $id, function (&$o) use ($fields, &$old) { if (!empty($o['deleted'])) throw new RuntimeException('This order is in the trash. Restore it first.'); $old = $o; $o = array_merge($o, $fields, ['edited' => inv_iso()]); }, 'Order edited');
+          if (in_array($o['status'] ?? '', INV_COUNTED, true)) $warn = inv_order_stock((array)($old['items'] ?? []), $items, $id, 'edited');
+        }
+      }
+      elseif ($op === 'trash' || $op === 'restore') {
+        $restock = $op === 'trash' && !empty($in['restock']); $was = null;
+        [$before, $after, $o] = inv_order_update($doc, $id, function (&$o) use ($op, $restock, &$was) {
+          $was = $o; $counted = in_array($o['status'] ?? 'Pending', INV_COUNTED, true);
+          if ($op === 'trash') { $o['deleted'] = inv_iso(); $o['restocked'] = $restock && $counted; } else unset($o['deleted'], $o['restocked']);
+        }, $op === 'trash' ? 'Moved to trash' . ($restock ? ' (items back in stock)' : '') : 'Restored from trash');
+        if ($op === 'trash' && !empty($o['restocked'])) $warn = inv_order_stock((array)$o['items'], [], $id, 'moved to trash');
+        if ($op === 'restore' && !empty($was['restocked']) && in_array($was['status'] ?? '', INV_COUNTED, true)) $warn = inv_order_stock([], (array)$was['items'], $id, 'restored');
+        $hook = false;
+      }
+      elseif ($op === 'purge') {
+        $d = inv_doc('orders', $doc); if ($d === null) throw new RuntimeException('Order not found.');
+        $keep = []; $gone = false; foreach ((array)$d['list'] as $x) { if (($x['id'] ?? '') === $id) { if (empty($x['deleted'])) throw new RuntimeException('Move it to the trash first.'); $gone = true; } else $keep[] = $x; }
+        if (!$gone) throw new RuntimeException('Order not found.');
+        $d['list'] = $keep; inv_doc_put('orders', $doc, $d); inv_json(['ok' => true]);
+      }
+      elseif ($op === 'sms') {
+        $msg = $str($in['msg'] ?? '', 600); $ph = ''; foreach ((inv_doc('orders', $doc)['list'] ?? []) as $x) if (($x['id'] ?? '') === $id) $ph = (string)($x['phone'] ?? '');
+        if ($msg === '' || $ph === '') inv_json(['error' => 'Write the message.'], 422);
+        if (!inv_shop_lib()) inv_json(['error' => "The shop's SMS settings were not found."], 409);
+        [$ok, $info] = ob_sms_send($ph, $msg, null, false, 'custom', $id);
+        inv_json($ok ? ['ok' => true] : ['error' => 'SMS not sent: ' . $info], $ok ? 200 : 409);
+      }
+      else inv_json(['error' => 'unknown'], 400);
+    } catch (RuntimeException $e) { inv_json(['error' => $e->getMessage()], 409); }
+    session_write_close();
+    inv_json_then(['ok' => true, 'id' => $id, 'doc' => $doc, 'warn' => $warn], function () use ($before, $after, $hook) { if ($hook && inv_shop_lib()) ob_after_orders($before, $after, true); });
+  }
+
+  // ---- customers: VIP and sleeping customers ----
+  case 'crm_list': {
+    require_once __DIR__ . '/orders.php';
+    $orders = inv_orders(); inv_offers_sync($orders); inv_rm_sync();
+    $off = []; foreach (inv_pdo()->query('SELECT * FROM inv_offers ORDER BY sent_at') as $r) $off[$r['phone']][] = ['kind' => $r['kind'], 'at' => (int)$r['sent_at'], 'via' => $r['via'], 'coupon' => $r['coupon'], 're' => $r['re_oid'], 'reTotal' => (float)$r['re_total'], 'reAt' => $r['re_at'] === null ? null : (int)$r['re_at']];
+    $cs = inv_customers($orders); foreach ($cs as &$c) $c['offers'] = $off[$c['phone']] ?? []; unset($c);
+    $sms = false; if (inv_shop_lib()) { $sc = ob_sms_cfg(); $sms = !empty($sc['on']) && ($sc['key'] !== '' || $sc['provider'] === 'custom'); }
+    inv_json(['customers' => $cs, 'cfg' => inv_crm_cfg(), 'sms' => $sms, 'today' => gmdate('Y-m-d', time() + 6 * 3600)]);
+  }
+
+  case 'crm_cfg': {
+    if (!$post) break;
+    require_once __DIR__ . '/orders.php';
+    $c = inv_crm_cfg(); $n = (array)($in['cfg'] ?? []);
+    $c['sleepDays'] = max(14, min(730, (int)($n['sleepDays'] ?? $c['sleepDays'])));
+    $c['vipOrders'] = max(2, min(100, (int)($n['vipOrders'] ?? $c['vipOrders'])));
+    $c['vipSpent'] = max(0, (float)($n['vipSpent'] ?? $c['vipSpent']));
+    foreach (['winback', 'vip'] as $k) { $cp = (array)($n[$k] ?? []);
+      $c[$k] = ['type' => in_array($cp['type'] ?? '', ['percent', 'flat', 'ship'], true) ? $cp['type'] : 'percent', 'value' => max(0, (float)($cp['value'] ?? 10)), 'min' => max(0, (float)($cp['min'] ?? 0)), 'days' => max(1, min(90, (int)($cp['days'] ?? 15)))];
+      if ($c[$k]['type'] === 'percent' && $c[$k]['value'] > 90) inv_json(['error' => 'A percent discount must be 90 or less.'], 422); }
+    foreach (['tplWinback', 'tplVip'] as $k) { $t = $str($n[$k] ?? '', 500); $c[$k] = $t === '' ? INV_CRM_DEFAULT[$k] : $t; if (!str_contains($c[$k], '{code}')) inv_json(['error' => 'Each message must have {code} in it.'], 422); }
+    inv_meta_set('inv_crm_cfg', json_encode($c, JSON_UNESCAPED_UNICODE));
+    inv_json(['ok' => true, 'cfg' => $c]);
+  }
+
+  case 'crm_msg': {
+    if (!$post) break;
+    require_once __DIR__ . '/orders.php';
+    $ph = inv_phone((string)($in['phone'] ?? '')); if (!$ph) inv_json(['error' => 'Not a valid mobile number.'], 422);
+    inv_json(inv_crm_message($ph, $str($in['name'] ?? '', 120), ($in['kind'] ?? '') === 'vip' ? 'vip' : 'winback', !empty($in['coupon'])));
+  }
+
+  case 'crm_send': {   // send (SMS) or mark as sent (WhatsApp, call) one offer
+    if (!$post) break;
+    require_once __DIR__ . '/orders.php';
+    $ph = inv_phone((string)($in['phone'] ?? '')); if (!$ph) inv_json(['error' => 'Not a valid mobile number.'], 422);
+    $kind = ($in['kind'] ?? '') === 'vip' ? 'vip' : 'winback'; $via = in_array($in['via'] ?? '', ['sms', 'whatsapp', 'call', 'other'], true) ? $in['via'] : 'other';
+    $name = $str($in['name'] ?? '', 120); $msg = $str($in['msg'] ?? '', 600); $code = $str($in['coupon'] ?? '', 32);
+    if (!empty($in['make'])) { $m = inv_crm_message($ph, $name, $kind, true); $msg = $m['msg']; $code = $m['code']; }   // bulk: a new coupon and message for this customer
+    if ($via === 'sms') {
+      if ($msg === '') inv_json(['error' => 'Write the message.'], 422);
+      if (!inv_shop_lib()) inv_json(['error' => "The shop's SMS settings were not found."], 409);
+      [$ok, $info] = ob_sms_send($ph, $msg, null, false, $kind, '');
+      if (!$ok) { if ($code !== '') inv_coupon_off($code); inv_json(['error' => 'SMS not sent: ' . $info], 409); }
+    }
+    inv_pdo()->prepare('INSERT INTO inv_offers (phone,cname,kind,coupon,via,sent_at,user) VALUES (?,?,?,?,?,?,?)')->execute([$ph, $name, $kind, $code, $via, inv_now(), inv_user_label()]);
+    inv_json(['ok' => true, 'code' => $code]);
   }
 
   // ---- re-order reminders ----

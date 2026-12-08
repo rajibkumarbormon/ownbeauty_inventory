@@ -17,10 +17,10 @@ function inv_delivered_at(array $o): int {
   return $t ?: inv_ms((string)($o['edited'] ?? $o['date'] ?? ''));
 }
 /** Every order of every customer, newest first. */
-function inv_orders(): array {
+function inv_orders(bool $withTrash = false): array {
   $out = [];
   foreach (inv_docs('orders') as $doc => $d) foreach ((array)($d['list'] ?? []) as $o) {
-    if (!is_array($o) || empty($o['id']) || !empty($o['deleted'])) continue;
+    if (!is_array($o) || empty($o['id']) || (!$withTrash && !empty($o['deleted']))) continue;
     $o['_doc'] = (string)$doc; $o['status'] = (string)($o['status'] ?? 'Pending'); $out[] = $o;
   }
   usort($out, fn($a, $b) => strcmp((string)($b['date'] ?? ''), (string)($a['date'] ?? '')));
@@ -38,6 +38,55 @@ function inv_shop_lib(): bool {
   return function_exists('ob_sms_send');
 }
 
+function inv_iso(): string { return gmdate('Y-m-d\TH:i:s') . '.000Z'; }
+
+/**
+ * Change one order in its customer's document. $mut gets the order by reference; $hist (if not '') is added to its history.
+ * Returns [before-doc, after-doc, order after].
+ */
+function inv_order_update(string $doc, string $id, callable $mut, string $hist = ''): array {
+  $d = inv_doc('orders', $doc); if ($d === null) throw new RuntimeException('Order not found.');
+  $before = $d; $o = null;
+  foreach ($d['list'] as $i => $x) if (($x['id'] ?? '') === $id) {
+    $mut($d['list'][$i]);
+    if ($hist !== '') $d['list'][$i]['history'] = array_merge((array)($d['list'][$i]['history'] ?? []), [['s' => $hist, 'at' => inv_iso(), 'by' => inv_user_label()]]);
+    $o = $d['list'][$i]; break;
+  }
+  if ($o === null) throw new RuntimeException('Order not found.');
+  inv_doc_put('orders', $doc, $d);
+  return [$before, $d, $o];
+}
+/** Stock for changed order lines: goods leave the stock for the new lines and come back for the old ones. Every change goes in Stock history. */
+function inv_order_stock(array $old, array $new, string $oid, string $why): array {
+  $m = []; $n = [];
+  foreach ($old as $i) { $k = (string)($i['id'] ?? ''); $m[$k] = ($m[$k] ?? 0) - max(1, (int)($i['q'] ?? 1)); $n[$k] = $i['n'] ?? $k; }
+  foreach ($new as $i) { $k = (string)($i['id'] ?? ''); $m[$k] = ($m[$k] ?? 0) + max(1, (int)($i['q'] ?? 1)); $n[$k] = $i['n'] ?? $k; }
+  $warn = [];
+  foreach ($m as $pid => $d) {
+    $pid = (string)$pid; if (!$d || $pid === '') continue;
+    if (inv_doc('products', $pid) === null) { $warn[] = $n[$pid] . ': product no longer in the shop, stock not changed'; continue; }
+    try { inv_stock($pid, 'add', -$d, $d > 0 ? 'order' : 'unorder', "Order $oid ($why)", null, null, null, $d, true); }
+    catch (RuntimeException $e) { $warn[] = $e->getMessage(); }
+  }
+  return $warn;
+}
+/** Order lines and totals as the shop's order editor makes them. */
+function inv_order_lines(array $items): array {
+  $out = [];
+  foreach ($items as $i) {
+    $pid = mb_substr(trim((string)($i['id'] ?? '')), 0, 191); if ($pid === '') continue;
+    $n = mb_substr(trim((string)($i['n'] ?? '')), 0, 250); $p = $i['p'] ?? null;
+    if ($n === '' || $p === null || $p === '') { $d = inv_doc('products', $pid); if ($d === null) continue; if ($n === '') $n = mb_substr((string)($d['n'] ?? ''), 0, 250); if ($p === null || $p === '') $p = $d['p'] ?? 0; }   // fill the name and price from the product
+    $out[] = ['id' => $pid, 'n' => $n, 'p' => max(0, round((float)$p, 2)), 'q' => max(1, min(999, (int)($i['q'] ?? 1))), 'shade' => mb_substr((string)($i['shade'] ?? ''), 0, 60)];
+  }
+  return $out;
+}
+function inv_order_totals(array $items, float $ship, float $disc): array {
+  $sub = 0; foreach ($items as $i) $sub += $i['p'] * $i['q'];
+  $ship = max(0, $ship); $disc = min(max(0, $disc), $sub + $ship);
+  return ['sub' => round($sub, 2), 'ship' => round($ship, 2), 'disc' => round($disc, 2), 'total' => round($sub + $ship - $disc, 2)];
+}
+
 /**
  * Change an order's status as the shop's Orders page does: history line, stock out from "Confirmed", stock back when cancelled.
  * Every stock change is written in Stock history. Returns [before-doc, after-doc, problems].
@@ -48,10 +97,11 @@ function inv_order_status(string $doc, string $id, string $status): array {
   $before = $d; $o = null;
   foreach ($d['list'] as $i => $x) if (($x['id'] ?? '') === $id) { $o = &$d['list'][$i]; break; }
   if ($o === null) throw new RuntimeException('Order not found.');
+  if (!empty($o['deleted'])) throw new RuntimeException('This order is in the trash. Restore it first.');
   $was = (string)($o['status'] ?? 'Pending'); $warn = [];
   if ($was === $status) return [$before, $d, $warn];
   $o['status'] = $status;
-  $o['history'] = array_merge((array)($o['history'] ?? []), [['s' => $status, 'at' => gmdate('Y-m-d\TH:i:s') . '.000Z', 'by' => inv_user_label()]]);
+  $o['history'] = array_merge((array)($o['history'] ?? []), [['s' => $status, 'at' => inv_iso(), 'by' => inv_user_label()]]);
   $items = (array)($o['items'] ?? []); unset($o);
   inv_doc_put('orders', $doc, $d);
   $cIn = in_array($status, INV_COUNTED, true); $cWas = in_array($was, INV_COUNTED, true);
@@ -152,19 +202,19 @@ function inv_rm_sync(): array {
   }
   // personal coupons are for one order: turn off any that has been used
   $used = []; foreach ($orders as $o) if (!empty($o['coupon']) && $o['status'] !== 'Cancelled') $used[strtoupper((string)$o['coupon'])] = 1;
-  foreach ($pdo->query("SELECT DISTINCT coupon FROM inv_reminders WHERE coupon <> ''")->fetchAll() as $r) if (isset($used[strtoupper($r['coupon'])])) inv_coupon_off($r['coupon']);
+  foreach ($pdo->query("SELECT DISTINCT coupon FROM inv_reminders WHERE coupon <> '' UNION SELECT DISTINCT coupon FROM inv_offers WHERE coupon <> ''")->fetchAll() as $r) if (isset($used[strtoupper($r['coupon'])])) inv_coupon_off($r['coupon']);
   return ['new' => $new, 'reordered' => $won];
 }
 function inv_coupon_off(string $code): void { $c = inv_doc('coupons', $code); if ($c && !empty($c['active']) && !empty($c['hidden'])) { $c['active'] = false; inv_doc_put('coupons', $code, $c); } }
 
 /** A personal coupon for one customer (hidden from the shop's offer pages, ends on its date, turned off once used). */
-function inv_coupon_make(array $r, array $cfg): array {
-  $c = $cfg['coupon']; $abc = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+function inv_coupon_make(string $phone, string $cname, array $c, string $note): array {
+  $abc = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
   do { $code = 'OB'; for ($i = 0; $i < 6; $i++) $code .= $abc[random_int(0, strlen($abc) - 1)]; } while (inv_doc('coupons', $code) !== null);
   $exp = gmdate('Y-m-d', time() + 6 * 3600 + max(1, (int)$c['days']) * 86400);
   $type = in_array($c['type'], ['percent', 'flat', 'ship'], true) ? $c['type'] : 'percent';
   inv_doc_put('coupons', $code, ['type' => $type, 'value' => (float)$c['value'], 'min' => (float)$c['min'], 'active' => true, 'hidden' => true, 'exp' => $exp,
-    'phone' => $r['phone'], 'note' => 'Re-order: ' . mb_substr($r['cname'], 0, 40), 'by' => 'inventory', 'at' => time()]);
+    'phone' => $phone, 'note' => $note . ': ' . mb_substr($cname, 0, 40), 'by' => 'inventory', 'at' => time()]);
   return ['code' => $code, 'exp' => $exp, 'type' => $type, 'value' => (float)$c['value']];
 }
 function inv_offer_text(string $type, float $v): string { return $type === 'percent' ? rtrim(rtrim(number_format($v, 1), '0'), '.') . '%' : ($type === 'ship' ? 'free delivery' : 'Tk ' . number_format($v)); }
@@ -173,7 +223,7 @@ function inv_offer_text(string $type, float $v): string { return $type === 'perc
 function inv_rm_message(array $r, bool $withCoupon): array {
   $cfg = inv_rm_cfg(); $code = $r['coupon']; $cp = $code !== '' ? inv_doc('coupons', $code) : null;
   if ($withCoupon && (!$cp || empty($cp['active']) || (($cp['exp'] ?? '') !== '' && $cp['exp'] < gmdate('Y-m-d')))) {
-    $cp = inv_coupon_make($r, $cfg); $code = $cp['code'];
+    $cp = inv_coupon_make($r['phone'], $r['cname'], $cfg['coupon'], 'Re-order'); $code = $cp['code'];
     inv_pdo()->prepare('UPDATE inv_reminders SET coupon=? WHERE id=?')->execute([$code, $r['id']]);
   }
   $store = inv_doc('config', 'store') ?? [];
@@ -184,4 +234,54 @@ function inv_rm_message(array $r, bool $withCoupon): array {
     '{until}' => $withCoupon && $cp ? date('j M', strtotime((string)$cp['exp'])) : ''];
   $tpl = $withCoupon ? $cfg['tpl'] : $cfg['tplNoCode'];
   return ['msg' => trim(preg_replace('/\s{2,}/', ' ', strtr($tpl, $v))), 'code' => $withCoupon ? $code : '', 'exp' => $withCoupon && $cp ? (string)$cp['exp'] : ''];
+}
+
+// ---------------- customers: VIP and sleeping customers (win-back) ----------------
+const INV_CRM_DEFAULT = [
+  'sleepDays' => 60, 'vipOrders' => 3, 'vipSpent' => 10000,
+  'winback' => ['type' => 'percent', 'value' => 15, 'min' => 0, 'days' => 10],
+  'vip' => ['type' => 'percent', 'value' => 10, 'min' => 0, 'days' => 30],
+  'tplWinback' => 'Hi {name}, we miss you at Own Beauty BD! Take {offer} off your next order with code {code}, till {until}: {link}',
+  'tplVip' => 'Hi {name}, thank you for being one of our best customers! Your VIP code {code} gives {offer} off till {until}: {link} - Own Beauty BD',
+];
+function inv_crm_cfg(): array { $v = json_decode((string)(inv_meta_get('inv_crm_cfg') ?? ''), true); return is_array($v) ? array_replace_recursive(INV_CRM_DEFAULT, $v) : INV_CRM_DEFAULT; }
+
+/** One line per customer (by mobile number). Orders, money spent and dates count only orders that were not cancelled. */
+function inv_customers(array $orders): array {
+  $C = [];
+  foreach ($orders as $o) {   // newest first
+    $ph = inv_phone((string)($o['phone'] ?? '')); if (!$ph) continue;
+    if (!isset($C[$ph])) $C[$ph] = ['phone' => $ph, 'name' => trim((string)($o['name'] ?? '')), 'district' => (string)($o['district'] ?? ''), 'orders' => 0, 'spent' => 0.0, 'first' => '', 'last' => '', 'lastOid' => '', 'cancelled' => 0, 'items' => []];
+    $c = &$C[$ph];
+    if ($o['status'] === 'Cancelled') $c['cancelled']++;
+    else {
+      $c['orders']++; $c['spent'] += (float)($o['total'] ?? 0); $d = (string)($o['date'] ?? '');
+      if ($c['last'] === '' || $d > $c['last']) { $c['last'] = $d; $c['lastOid'] = (string)$o['id']; }
+      if ($c['first'] === '' || $d < $c['first']) $c['first'] = $d;
+      foreach ((array)($o['items'] ?? []) as $i) { $k = (string)($i['n'] ?? ''); $c['items'][$k] = ($c['items'][$k] ?? 0) + (int)($i['q'] ?? 1); }
+    }
+    unset($c);
+  }
+  foreach ($C as &$c) { arsort($c['items']); $c['top'] = array_slice(array_keys($c['items']), 0, 3); unset($c['items']); $c['spent'] = round($c['spent'], 2); }
+  unset($c);
+  return array_values(array_filter($C, fn($c) => $c['orders'] > 0));
+}
+/** Offers whose customer has ordered since are marked as "came back". */
+function inv_offers_sync(array $orders): void {
+  $pdo = inv_pdo(); $by = [];
+  foreach ($orders as $o) if ($o['status'] !== 'Cancelled' && ($ph = inv_phone((string)($o['phone'] ?? '')))) $by[$ph][] = $o;
+  $upd = $pdo->prepare('UPDATE inv_offers SET re_oid=?, re_total=?, re_at=? WHERE id=?');
+  foreach ($pdo->query("SELECT id, phone, sent_at FROM inv_offers WHERE re_oid=''")->fetchAll() as $r)
+    foreach (array_reverse($by[$r['phone']] ?? []) as $o) if (inv_ms((string)($o['date'] ?? '')) > (int)$r['sent_at']) { $upd->execute([$o['id'], (float)($o['total'] ?? 0), inv_ms((string)$o['date']), $r['id']]); break; }
+}
+/** The offer message for one customer ($kind 'winback' or 'vip'), with a new personal coupon when asked. */
+function inv_crm_message(string $phone, string $cname, string $kind, bool $withCoupon): array {
+  $cfg = inv_crm_cfg(); $cp = null;
+  if ($withCoupon) $cp = inv_coupon_make($phone, $cname, $cfg[$kind], $kind === 'vip' ? 'VIP' : 'Win-back');
+  $store = inv_doc('config', 'store') ?? []; $first = trim(explode(' ', trim($cname))[0] ?? '') ?: 'there';
+  $v = ['{name}' => $first, '{link}' => rtrim(SHOP_URL, '/'), '{hotline}' => (string)($store['hotline'] ?? ''), '{code}' => $cp['code'] ?? '',
+    '{offer}' => $cp ? inv_offer_text($cp['type'], $cp['value']) : '', '{until}' => $cp ? date('j M', strtotime($cp['exp'])) : ''];
+  $tpl = $kind === 'vip' ? $cfg['tplVip'] : $cfg['tplWinback'];
+  if (!$cp) { $tpl = preg_replace('/[^.!?]*\{code\}[^.!?:]*[.!?:]?\s*/', '', $tpl); if (!str_contains($tpl, '{link}')) $tpl .= ' {link}'; }   // no coupon: leave out the sentence with the code
+  return ['msg' => trim(preg_replace('/\s{2,}/', ' ', strtr($tpl, $v))), 'code' => $cp['code'] ?? '', 'exp' => $cp['exp'] ?? ''];
 }

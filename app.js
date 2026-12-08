@@ -560,67 +560,354 @@ document.addEventListener("submit", async e => {
   if (await wsLink(m ? m[1] : "", k ? k[1] : f.k.value)) wsAfter();
 });
 
-/* ---------- orders from the shop ---------- */
-const OST = ["Pending", "Confirmed", "Shipped", "Delivered", "Cancelled"];
+const DISTRICTS={inside:["Dhaka City"],sub:["Gazipur","Narayanganj","Savar","Keraniganj","Tongi"],outside:["Bagerhat","Bandarban","Barguna","Barishal","Bhola","Bogura","Brahmanbaria","Chandpur","Chapainawabganj","Chattogram","Chuadanga","Cox's Bazar","Cumilla","Dinajpur","Faridpur","Feni","Gaibandha","Gopalganj","Habiganj","Jamalpur","Jashore","Jhalokathi","Jhenaidah","Joypurhat","Khagrachhari","Khulna","Kishoreganj","Kurigram","Kushtia","Lakshmipur","Lalmonirhat","Madaripur","Magura","Manikganj","Meherpur","Moulvibazar","Munshiganj","Mymensingh","Naogaon","Narail","Narsingdi","Natore","Netrokona","Nilphamari","Noakhali","Pabna","Panchagarh","Patuakhali","Pirojpur","Rajbari","Rajshahi","Rangamati","Rangpur","Satkhira","Shariatpur","Sherpur","Sirajganj","Sunamganj","Sylhet","Tangail","Thakurgaon"]};
+/* ---------- orders (all of the shop's order management lives here now) ---------- */
+const OST = ["Pending", "Confirmed", "Shipped", "Delivered", "Cancelled"], OSTEP = OST.slice(0, 4);
+const OCOUNT = s => ["Confirmed", "Shipped", "Delivered"].includes(s);
 const oDate = s => { const d = new Date(s); return isNaN(d) ? "" : d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }); };
+const oTime = s => { const d = new Date(s); return isNaN(d) ? "" : d.toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }); };
 const waNum = ph => { const d = String(ph || "").replace(/\D/g, "").replace(/^880/, "0").replace(/^88/, ""); return /^01\d{9}$/.test(d) ? "88" + d : ""; };
 const pill = s => `<span class="pill s-${esc(s)}">${esc(s)}</span>`;
-async function loadOrders() { const d = await api("orders"); S.orders = d.orders; S.oById = {}; d.orders.forEach(o => S.oById[o.doc + "|" + o.id] = o); }
+const oKey = o => o.doc + "|" + o.id;
+const oHref = o => "#order?k=" + encodeURIComponent(oKey(o));
+const zoneOf = d => DISTRICTS.inside.includes(d) ? "inside" : DISTRICTS.sub.includes(d) ? "sub" : "outside";
+async function loadOrders() { const d = await api("orders"); S.orders = d.orders; S.ostore = d.store; S.osms = d.sms; S.oById = {}; d.orders.forEach(o => S.oById[oKey(o)] = o); }
+function ordersFiltered() {
+  const F = S.of, q = F.q.trim().toLowerCase(), now = Date.now(), days = { d7: 7, d30: 30 }[F.d], td = today();
+  return S.orders.filter(o => (F.tab === "Trash" ? !!o.deleted : !o.deleted) && (F.tab === "all" || F.tab === "Trash" || o.status === F.tab)
+    && (!q || [o.id, o.name, o.phone, o.email, o.addr, o.district, o.trk, o.items.map(i => i.n).join(" ")].join(" ").toLowerCase().includes(q))
+    && (F.d === "all" || (F.d === "today" ? new Date(o.date).toLocaleDateString("en-CA") === td : now - new Date(o.date).getTime() <= days * 864e5)));
+}
 V.orders = async params => {
-  await loadOrders();
-  const F = S.of || (S.of = { tab: "all", q: "", page: 1 }); if (params.tab) { F.tab = params.tab; F.page = 1; }
-  const q = F.q.trim().toLowerCase();
-  const cnt = s => S.orders.filter(o => s === "all" || o.status === s).length;
-  const L = S.orders.filter(o => (F.tab === "all" || o.status === F.tab) && (!q || [o.id, o.name, o.phone, o.district, o.items.map(i => i.n).join(" ")].join(" ").toLowerCase().includes(q)));
-  const per = 50, pages = Math.max(1, Math.ceil(L.length / per)); if (F.page > pages) F.page = 1;
-  const today0 = today(), counted = o => ["Confirmed", "Shipped", "Delivered"].includes(o.status);
-  const td = S.orders.filter(o => o.date.slice(0, 10) === today0 && o.status !== "Cancelled");
-  return `<div class="head"><h1>Orders</h1><div class="acts"><a class="btn ghost" href="${esc(S.shop)}/admin/orders" target="_blank" rel="noopener">Open in shop admin ↗</a></div></div>
-  <div class="tiles">
+  S.oe = null; await loadOrders();
+  const F = S.of || (S.of = { tab: "all", q: "", d: "all", page: 1, sel: {} }); if (params.tab) { F.tab = params.tab; F.page = 1; }
+  const live = S.orders.filter(o => !o.deleted), trash = S.orders.filter(o => o.deleted), cnt = s => s === "all" ? live.length : live.filter(o => o.status === s).length;
+  const L = ordersFiltered(), per = 30, pages = Math.max(1, Math.ceil(L.length / per)); if (F.page > pages) F.page = 1;
+  const pg = L.slice((F.page - 1) * per, F.page * per), sel = L.filter(o => F.sel[oKey(o)]), allOn = pg.length && pg.every(o => F.sel[oKey(o)]), inTrash = F.tab === "Trash";
+  const td = today(), mon = td.slice(0, 7), ok = live.filter(o => o.status !== "Cancelled");
+  const tdN = live.filter(o => new Date(o.date).toLocaleDateString("en-CA") === td), monRev = ok.filter(o => new Date(o.date).toLocaleDateString("en-CA").slice(0, 7) === mon).reduce((a, o) => a + o.total, 0);
+  const aov = ok.length ? ok.reduce((a, o) => a + o.total, 0) / ok.length : 0;
+  return `<div class="head"><h1>Orders</h1><div class="acts"><a class="btn" href="#order-edit">+ New order</a><button type="button" class="btn ghost" data-ocsv>Export CSV</button></div></div>
+  <div class="tiles tiles5">
+    <div class="tile"><small>Orders today</small><b>${tdN.length}</b><span>${tk(tdN.reduce((a, o) => a + o.total, 0))}</span></div>
     <a class="tile ${cnt("Pending") ? "warn" : ""}" href="#orders?tab=Pending"><small>Waiting to confirm</small><b>${cnt("Pending")}</b><span>call and confirm</span></a>
-    <a class="tile" href="#orders?tab=Confirmed"><small>To pack and ship</small><b>${cnt("Confirmed")}</b><span>confirmed</span></a>
-    <a class="tile" href="#orders?tab=Shipped"><small>On the way</small><b>${cnt("Shipped")}</b><span>with the courier</span></a>
-    <div class="tile"><small>Today</small><b>${td.length}</b><span>${tk(td.reduce((a, o) => a + o.total, 0))}</span></div>
-  </div>
-  <div class="filters"><input class="in" type="search" placeholder="Search order no., name, phone, product…" value="${esc(F.q)}" data-of="q" aria-label="Search orders"></div>
-  <div class="chips">${["all", ...OST].map(s => `<button type="button" class="chip ${F.tab === s ? "on" : ""}" data-otab="${s}"><b>${cnt(s)}</b>${s === "all" ? "All" : s}</button>`).join("")}</div>
-  <div class="panel tablewrap">${L.length ? `<table class="otab"><thead><tr><th>Order</th><th>Customer</th><th>Products</th><th>Total</th><th>Status</th></tr></thead><tbody>
-    ${L.slice((F.page - 1) * per, F.page * per).map(o => `<tr class="click" data-oopen="${esc(o.doc + "|" + o.id)}">
-      <td><b>${esc(o.id)}</b><small class="muted">${oDate(o.date)}</small></td>
+    <a class="tile" href="#orders?tab=Shipped"><small>On the way</small><b>${cnt("Shipped")}</b><span>${cnt("Confirmed")} to pack</span></a>
+    <div class="tile"><small>Sales this month</small><b>${tk(monRev)}</b><span>not cancelled</span></div>
+    <div class="tile"><small>Average order</small><b>${tk(aov)}</b></div></div>
+  <div class="filters"><input class="in" type="search" placeholder="Search order no., name, phone, product, tracking…" value="${esc(F.q)}" data-of="q" aria-label="Search orders">
+    <select class="in" data-of="d" aria-label="Dates">${[["all", "All dates"], ["today", "Today"], ["d7", "Last 7 days"], ["d30", "Last 30 days"]].map(([k, l]) => `<option value="${k}" ${F.d === k ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+  <div class="chips">${["all", ...OST].map(s => `<button type="button" class="chip ${F.tab === s ? "on" : ""}" data-otab="${s}"><b>${cnt(s)}</b>${s === "all" ? "All" : s}</button>`).join("")}${trash.length || inTrash ? `<button type="button" class="chip ${inTrash ? "on" : ""}" data-otab="Trash"><b>${trash.length}</b>Trash</button>` : ""}</div>
+  ${sel.length ? `<div class="savebar obulk"><span><b>${sel.length}</b> selected</span>${inTrash ? `<button type="button" class="btn" data-obulk="restore">Restore</button><button type="button" class="btn ghost danger" data-obulk="purge">Delete for ever</button>`
+    : `<select class="in sm" data-obulkst aria-label="Set status of selected"><option value="">Set status…</option>${OST.map(s => `<option>${s}</option>`).join("")}</select><button type="button" class="btn ghost" data-obulk="print">Print invoices</button><button type="button" class="btn ghost" data-obulk="csv">Export</button><button type="button" class="btn ghost danger" data-obulk="trash">Move to trash</button>`}<button type="button" class="btn ghost" data-obulk="none">Clear</button></div>` : ""}
+  ${inTrash ? `<p class="notice">Orders in the trash are hidden from the shop, reports and tracking. Restore them, or delete them for ever.</p>` : ""}
+  <div class="panel tablewrap">${pg.length ? `<table class="otab"><thead><tr><th class="ock"><input type="checkbox" data-osel="__page" ${allOn ? "checked" : ""} aria-label="Select all on this page"></th><th>Order</th><th>Customer</th><th>Products</th><th>Total</th><th>Payment</th><th>Status</th><th></th></tr></thead><tbody>
+    ${pg.map(o => `<tr class="${F.sel[oKey(o)] ? "sel" : ""}"><td class="ock"><input type="checkbox" data-osel="${esc(oKey(o))}" ${F.sel[oKey(o)] ? "checked" : ""} aria-label="Select ${esc(o.id)}"></td>
+      <td><a href="${oHref(o)}"><b>${esc(o.id)}</b></a><small class="muted">${oDate(o.date)}${o.source === "admin" ? " · by phone" : ""}${o.edited ? " · edited" : ""}</small></td>
       <td data-l="Customer"><span><b>${esc(o.name || "—")}</b><small class="muted">${esc(o.phone)}${o.district ? " · " + esc(o.district) : ""}</small></span></td>
-      <td data-l="Products"><small>${o.items.map(i => `${esc(i.n)} ×${i.q}`).join("<br>")}</small></td>
+      <td data-l="Products"><small>${o.items.slice(0, 3).map(i => `${esc(i.n)} ×${i.q}`).join("<br>")}${o.items.length > 3 ? `<br>+ ${o.items.length - 3} more` : ""}</small></td>
       <td data-l="Total" class="n"><b>${tk(o.total)}</b>${o.coupon ? `<small class="muted">${esc(o.coupon)}</small>` : ""}</td>
-      <td data-l="Status"><select class="in sm st-sel s-${esc(o.status)}" data-ostatus="${esc(o.doc + "|" + o.id)}" aria-label="Status of ${esc(o.id)}">${OST.map(s => `<option ${s === o.status ? "selected" : ""}>${s}</option>`).join("")}</select></td></tr>`).join("")}</tbody></table>`
-    : `<p class="muted pad">No orders here.</p>`}</div>
+      <td data-l="Payment"><span>${esc(o.pay.toUpperCase())}${o.paid ? ` <b class="st ok">Paid</b>` : ""}${o.trx ? `<small class="muted">${esc(o.trx)}</small>` : ""}</span></td>
+      <td data-l="Status">${inTrash ? pill(o.status) : `<select class="in sm st-sel s-${esc(o.status)}" data-ostatus="${esc(oKey(o))}" aria-label="Status of ${esc(o.id)}">${OST.map(s => `<option ${s === o.status ? "selected" : ""}>${s}</option>`).join("")}</select>`}</td>
+      <td class="rowacts">${inTrash ? `<button type="button" class="btn sm ghost" data-orestore="${esc(oKey(o))}">Restore</button>` : `<a class="btn sm ghost" href="${oHref(o)}" title="Open">Open</a><a class="btn sm ghost" href="#order-edit?k=${encodeURIComponent(oKey(o))}" title="Edit" aria-label="Edit">✎</a>`}</td></tr>`).join("")}</tbody></table>`
+    : `<p class="muted pad">${inTrash ? "The trash is empty." : "No orders here."}</p>`}</div>
   ${pager(F.page, pages, "data-opage")}
-  <p class="muted sm">Orders come from the shop by themselves. Changing the status here works as in the shop: from <b>Confirmed</b> the goods leave the stock (written in Stock history as "Online order"), a cancelled order puts them back, and the customer gets the status SMS you set in the shop. Delivered orders start a <a href="#reorder">re-order reminder</a>.</p>`;
+  <p class="muted sm">Changing the status works as the shop did: from <b>Confirmed</b> the goods leave the stock ("Online order" in Stock history), cancelling puts them back, and the customer gets the status SMS set in the shop (Admin → SMS). Delivered orders start a <a href="#reorder">re-order reminder</a>.</p>`;
 };
-function orderModal(key) {
-  const o = S.oById[key]; if (!o) return;
-  const ph = waNum(o.phone), dl = o.history.filter(h => h.s === "Delivered").pop();
-  modal(`<div class="ph"><h2>Order ${esc(o.id)}</h2>${pill(o.status)}</div>
-    <p class="muted sm">${oDate(o.date)} · ${o.pay === "cod" ? "Cash on delivery" : esc(o.pay)}${o.trx ? " · TrxID " + esc(o.trx) : ""}${o.paid ? " · paid" : ""}</p>
-    <div class="ocust"><b>${esc(o.name || "—")}</b><span>${esc(o.phone)}</span><span class="muted">${esc([o.addr, o.district].filter(Boolean).join(", "))}</span>
-      <span class="acts left">${ph ? `<a class="btn sm ghost" href="tel:+${ph}">📞 Call</a><a class="btn sm ghost" href="https://wa.me/${ph}" target="_blank" rel="noopener">WhatsApp</a>` : ""}</span></div>
-    ${o.note ? `<p class="notice">${esc(o.note)}</p>` : ""}
-    <table class="lines"><thead><tr><th>Product</th><th>Qty</th><th>Price</th><th>${o.status === "Delivered" ? "Runs out" : ""}</th></tr></thead><tbody>
-      ${o.items.map(i => `<tr><td>${esc(i.n)}${i.shade ? ` <small class="muted">${esc(i.shade)}</small>` : ""}</td><td>${i.q}</td><td>${tk(i.p * i.q)}</td><td>${i.rm ? `<a href="#reorder">${fmtDay(i.rm.due)}</a>` : ""}</td></tr>`).join("")}</tbody></table>
-    <div class="sumbox"><small>Subtotal ${tk(o.sub)} · delivery ${tk(o.ship)}${o.disc ? ` · discount −${tk(o.disc)}` : ""}${o.coupon ? ` (${esc(o.coupon)})` : ""}</small><b>${tk(o.total)}</b></div>
-    <h3 class="sm">Status</h3><div class="chips">${OST.map(s => `<button type="button" class="chip ${s === o.status ? "on" : ""}" data-oset="${esc(key)}|${s}">${s}</button>`).join("")}</div>
-    ${o.history.length ? `<ul class="olog">${o.history.map(h => `<li><b>${esc(h.s)}</b> · ${h.at ? when(new Date(h.at).getTime()) : ""}${h.by ? " · " + esc(h.by) : ""}</li>`).join("")}</ul>` : ""}
-    <div class="macts"><span class="grow"></span><button type="button" class="btn ghost" data-act="close">Close</button></div>`);
-}
-async function setOStatus(key, status) {
-  const o = S.oById[key]; if (!o || o.status === status) return;
-  if (status === "Cancelled" && !confirm(`Cancel order ${o.id}?${["Confirmed", "Shipped", "Delivered"].includes(o.status) ? " Its products go back into stock." : ""}`)) { rerender(); return; }
-  const [doc, id] = [key.slice(0, key.lastIndexOf("|")), o.id];
+V.order = async params => {
+  if (!S.orders || params.fresh) await loadOrders(); else loadOrders().then(() => { if (route().name === "order" && !$("#modal:not([hidden])")) rerender(); }).catch(() => { });
+  await loadProducts();
+  const o = S.oById[params.k]; if (!o) return `<div class="panel pad"><h2>Order not found</h2><a href="#orders">← All orders</a></div>`;
+  const k = oKey(o), ph = waNum(o.phone), idx = OSTEP.indexOf(o.status), H = o.history;
+  const at = s => { const h = [...H].reverse().find(x => x.s === s); return h ? oTime(h.at) : s === "Pending" ? oTime(o.date) : ""; };
+  const head = `<div class="head"><div><a href="#orders" class="sm">← All orders</a><h1>Order ${esc(o.id)} ${pill(o.status)}${o.deleted ? ` <span class="pill">In trash</span>` : ""}</h1><p class="muted sm">Placed ${oTime(o.date)}${o.source === "admin" ? " · entered by admin" : ""}${o.edited ? " · edited " + oTime(o.edited) : ""}</p></div>
+    <div class="acts">${o.deleted ? `<button type="button" class="btn" data-orestore="${esc(k)}">Restore order</button><button type="button" class="btn ghost danger" data-opurge="${esc(k)}">Delete for ever</button>`
+      : `${ph ? `<a class="btn ghost" href="tel:+${ph}">📞 Call</a><a class="btn ghost" target="_blank" rel="noopener" href="https://wa.me/${ph}?text=${encodeURIComponent(`Hi ${o.name}, about your Own Beauty BD order ${o.id}:`)}">WhatsApp</a>` : ""}${S.osms ? `<button type="button" class="btn ghost" data-osms="${esc(k)}">✉ SMS</button>` : ""}<button type="button" class="btn ghost" data-oprint="${esc(k)}">Print invoice</button><a class="btn" href="#order-edit?k=${encodeURIComponent(k)}">Edit order</a><button type="button" class="btn ghost danger" data-otrash="${esc(k)}">Delete</button>`}</div></div>`;
+  const time = o.deleted ? `<div class="notice">In the trash since ${oTime(o.deleted)}${o.restocked ? " · its items were put back in stock" : ""}. It is hidden from the shop, reports and tracking.</div>`
+    : o.status === "Cancelled" ? `<div class="notice">This order was cancelled${at("Cancelled") ? " on " + at("Cancelled") : ""}.</div>`
+    : `<div class="otime">${OSTEP.map((s, i) => `<div class="${i <= idx ? "on" : ""} ${i === idx ? "cur" : ""}"><i>${i < idx ? "✓" : i + 1}</i><b>${s === "Pending" ? "Placed" : s}</b><small>${i <= idx ? at(s) : ""}</small></div>`).join("")}</div>`;
+  return head + time + `<div class="ogrid"><div>
+    <section class="panel"><h2>Products</h2><ul class="list">${o.items.map(i => { const p = S.byId[i.id]; return `<li><span class="pic">${p ? img(p) : ""}</span><span class="grow"><b>${esc(i.n)}</b><small class="muted">${i.shade ? esc(i.shade) + " · " : ""}${tk2(i.p)} × ${i.q}${i.rm ? ` · runs out <a href="#reorder">${fmtDay(i.rm.due)}</a>` : ""}</small></span><b>${tk(i.p * i.q)}</b></li>`; }).join("")}</ul>
+      ${oTotals(o)}</section>
+    ${o.deleted ? "" : `<section class="panel"><h2>Status</h2><div class="chips">${OST.map(s => `<button type="button" class="chip ${s === o.status ? "on" : ""}" data-oset="${esc(k)}|${s}" ${s === o.status ? "disabled" : ""}>${s}</button>`).join("")}</div>
+      ${H.length ? `<ul class="olog">${[...H].reverse().map(h => `<li><b>${esc(h.s)}</b> · ${oTime(h.at)}${h.by ? " · " + esc(h.by) : ""}</li>`).join("")}</ul>` : ""}</section>`}</div>
+   <div>
+    <section class="panel"><h2>Customer</h2><p><b>${esc(o.name || "—")}</b><br>${ph ? `<a href="tel:+${ph}">${esc(o.phone)}</a>` : esc(o.phone)}${o.email ? "<br>" + esc(o.email) : ""}</p>
+      <p><small class="muted">Delivery address</small><br>${esc(o.addr)}<br>${esc(o.district)}</p>${o.note ? `<p class="notice"><small class="muted">Customer note</small><br>${esc(o.note)}</p>` : ""}
+      <a class="sm" href="#orders" data-oq="${esc(o.phone)}">All orders of this customer →</a></section>
+    <section class="panel"><h2>Payment</h2><p><b>${esc(o.pay.toUpperCase())}</b>${o.trx ? `<br>Transaction ID <b>${esc(o.trx)}</b>${o.payNo ? `<br><small class="muted">from ${esc(o.payNo)}</small>` : ""}` : ""}</p>
+      ${o.deleted ? "" : `<label class="check"><input type="checkbox" data-opaid="${esc(k)}" ${o.paid ? "checked" : ""}> Payment received</label>`}</section>
+    ${o.deleted ? "" : `<form class="panel" data-form="oship" data-k="${esc(k)}"><h2>Delivery &amp; notes</h2>
+      <div class="fgrid two"><label>Courier<input class="in" name="courier" list="courierList" value="${esc(o.courier)}" placeholder="Pathao, Steadfast, RedX…"></label><label>Tracking / consignment no.<input class="in" name="trk" value="${esc(o.trk)}"></label></div>
+      <datalist id="courierList">${["Pathao", "Steadfast", "RedX", "Paperfly", "eCourier", "Sundarban", "Own delivery"].map(c => `<option value="${c}">`).join("")}</datalist>
+      <label>Private note <small class="muted">only admins see this</small><textarea class="in" name="adminNote" rows="2">${esc(o.adminNote)}</textarea></label><button class="btn sm">Save</button></form>`}
+   </div></div>`;
+};
+function oTotals(o) { return `<div class="osum"><div><span>Products</span><b>${tk2(o.sub)}</b></div><div><span>Delivery</span><b>${tk2(o.ship)}</b></div>${num(o.disc) ? `<div><span>Discount ${esc(o.coupon || "")}</span><b>−${tk2(o.disc)}</b></div>` : ""}<div class="tot"><span>Total</span><b>${tk2(o.total)}</b></div></div>`; }
+const oeTotals = E => { const sub = E.items.reduce((a, i) => a + num(i.p) * num(i.q), 0), ship = num(E.ship), disc = Math.min(num(E.disc), sub + ship); return { sub, ship, disc, total: sub + ship - disc }; };
+V["order-edit"] = async params => {
+  await loadProducts(); if (!S.orders) await loadOrders();
+  const o = params.k ? S.oById[params.k] : null; if (params.k && !o) return `<div class="panel pad"><h2>Order not found</h2><a href="#orders">← All orders</a></div>`;
+  const key = params.k || "new";
+  if (!S.oe || S.oe._k !== key) S.oe = o ? { _k: key, ...JSON.parse(JSON.stringify({ name: o.name, phone: o.phone, email: o.email, district: o.district || "Dhaka City", addr: o.addr, note: o.note, pay: o.pay, trx: o.trx, items: o.items.map(({ rm, ...i }) => i), ship: o.ship, disc: o.disc })) }
+    : { _k: key, name: "", phone: "", email: "", district: "Dhaka City", addr: "", note: "", pay: "cod", trx: "", items: [], ship: num(S.ostore.inside), disc: 0, status: "Pending", q: "" };
+  const E = S.oe, isNew = !o, q = (E.q || "").trim().toLowerCase();
+  const hits = q.length > 1 ? S.products.filter(p => (p.n + " " + p.b + " " + p.sku + " " + p.bc).toLowerCase().includes(q)).slice(0, 8) : [];
+  const f = (k, l, attrs = "") => `<label>${l}<input class="in" data-oef="${k}" value="${esc(E[k] || "")}" ${attrs}></label>`;
+  return `<div class="head"><div><a href="${isNew ? "#orders" : oHref(o)}" class="sm" data-oecancel>← ${isNew ? "All orders" : "Back to order"}</a><h1>${isNew ? "New order" : "Edit order " + esc(o.id)}</h1>
+    <p class="muted sm">${isNew ? "For orders taken by phone, WhatsApp or in person. It gets the next order number." : `Change products, quantities, delivery or customer details. Totals update by themselves.${OCOUNT(o.status) ? " Stock is changed for the difference." : ""}`}</p></div></div>
+  ${o && ["Delivered", "Cancelled"].includes(o.status) ? `<p class="notice">This order is ${o.status.toLowerCase()}. Edit it only to correct a mistake.</p>` : ""}
+  <div class="ogrid"><div>
+    <section class="panel"><h2>Products</h2><div class="oitems">${E.items.map((i, n) => { const p = S.byId[i.id]; return `<div class="oit"><span class="pic">${p ? img(p) : ""}</span><span class="grow"><b>${esc(i.n)}</b>${p ? `<small class="muted">${p.qty} in stock</small>` : ""}</span>
+      <label class="oprice">৳<input class="in num sm" type="number" min="0" step="any" data-oep="${n}" value="${num(i.p)}" aria-label="Price"></label>
+      <span class="qtybox"><button type="button" class="btn sm ghost" data-oeq="${n}|-1" aria-label="Less">−</button><input class="in num sm" type="number" min="1" data-oeqty="${n}" value="${num(i.q)}" aria-label="Quantity"><button type="button" class="btn sm ghost" data-oeq="${n}|1" aria-label="More">+</button></span>
+      <b class="oline" data-oline="${n}">${tk2(num(i.p) * num(i.q))}</b><button type="button" class="btn sm ghost" data-oerm="${n}" aria-label="Remove">✕</button></div>`; }).join("") || `<p class="muted">No products yet. Add one below.</p>`}</div>
+      <div class="oadd"><input class="in" type="search" data-oeq-search value="${esc(E.q || "")}" placeholder="Add a product: type its name, SKU or barcode" autocomplete="off" aria-label="Add a product">
+        <div class="oadd-list">${hits.map(p => `<button type="button" data-oeadd="${esc(p.id)}"><span class="pic">${img(p)}</span><span class="grow">${esc(p.n)}<small class="muted">${tk(vals(p).sale)} · ${p.qty} in stock</small></span><b>+</b></button>`).join("")}</div></div></section>
+    <section class="panel"><h2>Totals</h2><div class="fgrid two"><label>Delivery charge (৳)<input class="in" type="number" min="0" data-oef="ship" value="${num(E.ship)}"></label><label>Discount (৳)<input class="in" type="number" min="0" data-oef="disc" value="${num(E.disc)}"></label></div><div data-oetot>${oTotals({ ...E, ...oeTotals(E), coupon: o ? o.coupon : "" })}</div></section></div>
+   <div><section class="panel"><h2>Customer</h2>${f("name", "Name")}${f("phone", "Mobile", 'inputmode="tel"')}${f("email", "Email", 'type="email"')}
+      <label>District<select class="in" data-oef="district">${Object.values(DISTRICTS).flat().map(d => `<option ${E.district === d ? "selected" : ""}>${esc(d)}</option>`).join("")}</select></label>
+      <label>Address<textarea class="in" rows="2" data-oef="addr">${esc(E.addr || "")}</textarea></label>${f("note", "Customer note")}</section>
+    <section class="panel"><h2>Payment${isNew ? " &amp; status" : ""}</h2><label>Method<select class="in" data-oef="pay">${["cod", "bkash", "nagad"].map(k => `<option value="${k}" ${E.pay === k ? "selected" : ""}>${k === "cod" ? "Cash on delivery" : k.toUpperCase()}</option>`).join("")}</select></label>${f("trx", "Transaction ID")}
+      ${isNew ? `<label>Status<select class="in" data-oef="status">${["Pending", "Confirmed"].map(s => `<option ${E.status === s ? "selected" : ""}>${s}</option>`).join("")}</select></label><p class="muted sm">Confirmed takes the products out of stock at once. The customer gets the "order received" SMS if it is on in the shop.</p>` : ""}</section>
+    <div class="macts"><button type="button" class="btn" data-oesave ${E.items.length && !S.busy ? "" : "disabled"}>${S.busy ? "Saving…" : isNew ? "Create order" : "Save changes"}</button><a class="btn ghost" href="${isNew ? "#orders" : oHref(o)}" data-oecancel>Cancel</a></div></div></div>`;
+};
+async function oeSave() {
+  const E = S.oe; if (!E || S.busy) return; S.busy = true; rerender();
+  const isNew = E._k === "new", [doc, id] = isNew ? ["", ""] : [E._k.slice(0, E._k.lastIndexOf("|")), S.oById[E._k].id];
   try {
-    const r = await api("order_status", { doc, id, status });
-    toast(`${id} → ${status}` + (r.warn && r.warn.length ? " · " + r.warn.join("; ") : ""), !!(r.warn && r.warn.length));
-    S.products = null; await loadOrders();
-    if (!$("#modal").hidden) orderModal(key); if (route().name === "orders") rerender();
-  } catch (e) { toast(e.message, true); rerender(); }
+    const r = await api("order_op", { op: isNew ? "create" : "edit", doc, id, o: E });
+    S.oe = null; S.products = null; await loadOrders();
+    toast((isNew ? `Order ${r.id} created` : "Order saved") + (r.warn && r.warn.length ? " · " + r.warn.join("; ") : ""), !!(r.warn && r.warn.length));
+    S.busy = false; location.hash = "#order?k=" + encodeURIComponent(r.doc + "|" + r.id);
+  } catch (e) { S.busy = false; toast(e.message, true); rerender(); }
 }
+async function setOStatus(key, status, quiet) {
+  const o = S.oById[key]; if (!o || o.status === status) return true;
+  try {
+    const r = await api("order_status", { doc: o.doc, id: o.id, status });
+    if (!quiet) toast(`${o.id} → ${status}` + (r.warn && r.warn.length ? " · " + r.warn.join("; ") : ""), !!(r.warn && r.warn.length));
+    S.products = null; return true;
+  } catch (e) { toast(o.id + ": " + e.message, true); return false; }
+}
+async function oOp(key, op, extra, msg) {
+  const o = S.oById[key]; if (!o) return false;
+  try { const r = await api("order_op", { op, doc: o.doc, id: o.id, ...(extra || {}) }); if (msg) toast(msg + (r.warn && r.warn.length ? " · " + r.warn.join("; ") : ""), !!(r.warn && r.warn.length)); if (op !== "sms" && op !== "ship") S.products = null; return true; }
+  catch (e) { toast(o.id + ": " + e.message, true); return false; }
+}
+async function afterOrders() { await loadOrders(); rerender(); }
+function oTrashForm(keys) {
+  const L = keys.map(k => S.oById[k]).filter(Boolean), counted = L.filter(o => OCOUNT(o.status)), n = counted.reduce((a, o) => a + o.items.reduce((b, i) => b + i.q, 0), 0);
+  modal(`<h2>Delete ${L.length === 1 ? "order " + esc(L[0].id) : L.length + " orders"}?</h2><p class="muted">${L.length === 1 ? "It moves" : "They move"} to the trash. You can restore ${L.length === 1 ? "it" : "them"} any time, or delete for ever from there.</p>
+    ${n ? `<label class="check"><input type="checkbox" id="oRestock" checked> Put the ${n} product${n === 1 ? "" : "s"} back in stock</label>` : ""}
+    <div class="macts"><span class="grow"></span><button type="button" class="btn ghost" data-act="close">Cancel</button><button type="button" class="btn danger-fill" data-otrashyes="${esc(keys.join("\n"))}">Move to trash</button></div>`);
+}
+function oSmsForm(key) {
+  const o = S.oById[key];
+  modal(`<h2>SMS to ${esc(o.name || o.phone)}</h2><p class="muted sm">${esc(o.phone)} · order ${esc(o.id)}</p><form data-form="osms" data-k="${esc(key)}"><label>Message<textarea class="in" name="msg" rows="4" maxlength="600" data-rmmsg>Hi ${esc((o.name || "").split(" ")[0] || "there")}, about your Own Beauty BD order ${esc(o.id)}: </textarea><small class="muted" data-rmlen></small></label>
+    <div class="macts"><span class="grow"></span><button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn">✉ Send SMS</button></div></form>`);
+}
+function oCsv(rows) {
+  const q = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  dl([["Order", "Date", "Status", "Name", "Phone", "District", "Address", "Products", "Subtotal", "Delivery", "Discount", "Coupon", "Total", "Payment", "Paid", "Transaction", "Courier", "Tracking"].join(",")]
+    .concat(rows.map(o => [o.id, new Date(o.date).toLocaleDateString("en-CA"), o.status, o.name, o.phone, o.district, o.addr, o.items.map(i => `${i.n} x${i.q}`).join("; "), o.sub, o.ship, o.disc, o.coupon, o.total, o.pay, o.paid ? "yes" : "", o.trx, o.courier, o.trk].map(q).join(","))), `orders-${today()}.csv`);
+}
+function oPrint(L) {
+  const st = S.ostore || {}, w = window.open("", "_blank"); if (!w) { toast("Allow pop-ups to print", true); return; }
+  const inv = o => `<div class="inv"><div class="top"><div><img src="${esc(S.shop)}/logo.png" alt="" style="height:54px"><div class="muted">${esc(st.address)}<br>${esc(st.hotline)}${st.email ? " · " + esc(st.email) : ""}</div></div><div style="text-align:right"><h1>INVOICE</h1><b>${esc(o.id)}</b><br>${oDate(o.date)}<br>Status: ${esc(o.status)}</div></div>
+    <div class="box"><div><b>Bill to</b><br>${esc(o.name)}<br>${esc(o.phone)}<br>${esc(o.addr)}<br>${esc(o.district)}</div><div><b>Payment</b><br>${esc(o.pay.toUpperCase())}${o.trx ? "<br>TrxID " + esc(o.trx) : ""}${o.courier ? `<br><br><b>Courier</b><br>${esc(o.courier)} ${esc(o.trk)}` : ""}</div></div>
+    <table><thead><tr><th>Item</th><th class="n">Price</th><th class="n">Qty</th><th class="n">Amount</th></tr></thead><tbody>${o.items.map(i => `<tr><td>${esc(i.n)}${i.shade ? ` (${esc(i.shade)})` : ""}</td><td class="n">${tk2(i.p)}</td><td class="n">${i.q}</td><td class="n">${tk2(i.p * i.q)}</td></tr>`).join("")}
+    <tr><td colspan="3" class="n">Subtotal</td><td class="n">${tk2(o.sub)}</td></tr><tr><td colspan="3" class="n">Delivery</td><td class="n">${tk2(o.ship)}</td></tr>${num(o.disc) ? `<tr><td colspan="3" class="n">Discount</td><td class="n">−${tk2(o.disc)}</td></tr>` : ""}<tr class="tot"><td colspan="3" class="n">Total${o.pay === "cod" && !o.paid ? " (cash on delivery)" : ""}</td><td class="n">${tk2(o.total)}</td></tr></tbody></table>
+    <p class="muted">Thank you for shopping with Own Beauty BD. 100% authentic products.</p></div>`;
+  w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Invoice ${L.length === 1 ? esc(L[0].id) : `(${L.length} orders)`}</title><style>body{font:14px/1.5 system-ui,sans-serif;color:#2B1824;margin:32px}h1{margin:0;color:#A8235A;font-size:26px}.top{display:flex;justify-content:space-between;gap:20px;border-bottom:3px solid #E5436A;padding-bottom:14px;margin-bottom:18px}table{width:100%;border-collapse:collapse;margin:16px 0}th,td{padding:8px;border-bottom:1px solid #eee;text-align:left}td.n,th.n{text-align:right}.tot td{font-weight:700;font-size:16px}.muted{color:#7A6571}.box{display:flex;gap:40px}.inv{page-break-after:always}.inv:last-child{page-break-after:auto}@media print{body{margin:12mm}}</style></head><body>${L.map(inv).join("")}<script>setTimeout(()=>print(),400)<\/script></body></html>`);
+  w.document.close();
+}
+function oeRefresh() {
+  const E = S.oe; if (!E) return; const box = $("[data-oetot]"), o = S.oById[E._k];
+  if (box) box.innerHTML = oTotals({ ...E, ...oeTotals(E), coupon: o ? o.coupon : "" });
+  E.items.forEach((i, n) => { const b = $(`[data-oline="${n}"]`); if (b) b.textContent = tk2(num(i.p) * num(i.q)); });
+}
+
+document.addEventListener("click", async e => {
+  const el = e.target.closest && e.target.closest("[data-otab],[data-opage],[data-oset],[data-orestore],[data-opurge],[data-otrash],[data-otrashyes],[data-oprint],[data-osms],[data-ocsv],[data-obulk],[data-oeq],[data-oerm],[data-oeadd],[data-oesave],[data-oecancel]"); if (!el) return;
+  const d = el.dataset, F = S.of;
+  if (d.otab) { F.tab = d.otab; F.page = 1; F.sel = {}; history.replaceState(null, "", "#orders"); rerender(); }
+  else if (d.opage) { F.page = +d.opage; render(); }
+  else if (d.oset) { const i = d.oset.lastIndexOf("|"), k = d.oset.slice(0, i), st = d.oset.slice(i + 1);
+    if (st === "Cancelled" && !confirm(`Cancel order ${S.oById[k].id}?${OCOUNT(S.oById[k].status) ? " Its products go back into stock." : ""}`)) return;
+    if (await setOStatus(k, st)) { await loadOrders(); rerender(); } }
+  else if (d.orestore) { if (await oOp(d.orestore, "restore", {}, "Restored")) afterOrders(); }
+  else if (d.opurge) { if (confirm(`Delete ${S.oById[d.opurge].id} for ever? This cannot be undone.`) && await oOp(d.opurge, "purge", {}, "Deleted for ever")) { await loadOrders(); location.hash = "#orders"; } }
+  else if (d.otrash) oTrashForm([d.otrash]);
+  else if (d.otrashyes) { const keys = d.otrashyes.split("\n"), rs = $("#oRestock") ? $("#oRestock").checked : false; closeModal(); let n = 0;
+    for (const k of keys) if (await oOp(k, "trash", { restock: rs })) n++;
+    toast(`${n} order${n === 1 ? "" : "s"} moved to the trash`); S.of.sel = {}; await loadOrders(); if (route().name === "order") location.hash = "#orders"; else rerender(); }
+  else if (d.oprint) oPrint([S.oById[d.oprint]]);
+  else if (d.osms) oSmsForm(d.osms);
+  else if (d.ocsv !== undefined) oCsv(ordersFiltered());
+  else if (d.obulk) { const L = ordersFiltered().filter(o => F.sel[oKey(o)]), keys = L.map(oKey);
+    if (d.obulk === "none") { F.sel = {}; rerender(); }
+    else if (d.obulk === "print") oPrint(L);
+    else if (d.obulk === "csv") oCsv(L);
+    else if (d.obulk === "trash") oTrashForm(keys);
+    else if (d.obulk === "restore" || d.obulk === "purge") {
+      if (d.obulk === "purge" && !confirm(`Delete ${L.length} orders for ever? This cannot be undone.`)) return;
+      let n = 0; for (const k of keys) if (await oOp(k, d.obulk)) n++;
+      toast(`${n} order${n === 1 ? "" : "s"} ${d.obulk === "restore" ? "restored" : "deleted for ever"}`); F.sel = {}; afterOrders(); } }
+  else if (d.oeq && S.oe) { const [n, dl] = d.oeq.split("|").map(Number), it = S.oe.items[n]; if (it) { it.q = Math.max(1, num(it.q) + dl); rerender(); } }
+  else if (d.oerm !== undefined && S.oe) { S.oe.items.splice(+d.oerm, 1); rerender(); }
+  else if (d.oeadd && S.oe) { const p = S.byId[d.oeadd], ex = S.oe.items.find(i => i.id === p.id); if (ex) ex.q = num(ex.q) + 1; else S.oe.items.push({ id: p.id, n: p.n, p: vals(p).sale, q: 1, shade: "" });
+    S.oe.q = ""; if (S.oe._k === "new") { const sub = oeTotals(S.oe).sub; if (S.ostore.freeOver > 0 && sub >= S.ostore.freeOver) S.oe.ship = 0; } await rerender(); const n = $("[data-oeq-search]"); n && n.focus(); }
+  else if (d.oesave !== undefined) oeSave();
+  else if (d.oecancel !== undefined) S.oe = null;
+});
+document.addEventListener("change", async e => {
+  const t = e.target, d = t.dataset || {};
+  if (d.ostatus) { const k = d.ostatus, o = S.oById[k];
+    if (t.value === "Cancelled" && !confirm(`Cancel order ${o.id}?${OCOUNT(o.status) ? " Its products go back into stock." : ""}`)) { t.value = o.status; return; }
+    await setOStatus(k, t.value); afterOrders(); }
+  else if ("obulkst" in d && t.value) { const L = ordersFiltered().filter(o => S.of.sel[oKey(o)]), st = t.value;
+    if (!confirm(`Set ${L.length} orders to ${st}? Customers get the ${st} SMS if it is turned on in the shop.`)) { t.value = ""; return; }
+    let n = 0; for (const o of L) if (await setOStatus(oKey(o), st, true)) n++; toast(`${n} order${n === 1 ? "" : "s"} set to ${st}`); S.of.sel = {}; afterOrders(); }
+  else if (d.osel !== undefined) { const F = S.of;
+    if (d.osel === "__page") { const per = 30, L = ordersFiltered().slice((F.page - 1) * per, F.page * per); L.forEach(o => { if (t.checked) F.sel[oKey(o)] = 1; else delete F.sel[oKey(o)]; }); }
+    else if (t.checked) F.sel[d.osel] = 1; else delete F.sel[d.osel];
+    rerender(); }
+  else if (d.opaid) { if (await oOp(d.opaid, "paid", { paid: t.checked }, t.checked ? "Payment received" : "Marked unpaid")) afterOrders(); }
+  else if (d.oef && S.oe) { S.oe[d.oef] = t.value;
+    if (d.oef === "district" && S.oe._k === "new") { const sub = oeTotals(S.oe).sub; S.oe.ship = S.ostore.freeOver > 0 && sub >= S.ostore.freeOver ? 0 : num(S.ostore[zoneOf(t.value)]); rerender(); } }
+});
+document.addEventListener("input", e => {
+  const t = e.target, d = t.dataset || {};
+  if (d.of === "q") { S.of.q = t.value; S.of.page = 1; clearTimeout(S.oft); S.oft = setTimeout(async () => { await rerender(); const n = $("[data-of=q]"); if (n) { n.focus(); n.selectionStart = n.selectionEnd = n.value.length; } }, 300); }
+  else if (d.of === "d") { S.of.d = t.value; S.of.page = 1; rerender(); }
+  else if (S.oe && d.oef) { S.oe[d.oef] = t.value; if (d.oef === "ship" || d.oef === "disc") oeRefresh(); }
+  else if (S.oe && d.oep !== undefined) { S.oe.items[+d.oep].p = t.value; oeRefresh(); }
+  else if (S.oe && d.oeqty !== undefined) { S.oe.items[+d.oeqty].q = Math.max(1, num(t.value) || 1); oeRefresh(); }
+  else if (S.oe && "oeqSearch" in d) { S.oe.q = t.value; clearTimeout(S.oeqt); S.oeqt = setTimeout(async () => { await rerender(); const n = $("[data-oeq-search]"); if (n) { n.focus(); n.selectionStart = n.selectionEnd = n.value.length; } }, 200); }
+});
+document.addEventListener("submit", async e => {
+  const f = e.target, kind = f.dataset.form; if (kind !== "oship" && kind !== "osms") return; e.preventDefault(); e.stopImmediatePropagation();
+  const k = f.dataset.k, x = Object.fromEntries(new FormData(f)), btn = $("button:not([type=button])", f); if (btn) btn.disabled = true;
+  if (kind === "oship") { if (await oOp(k, "ship", x, "Saved")) afterOrders(); }
+  else if (await oOp(k, "sms", { msg: x.msg }, "SMS sent")) closeModal();
+  if (btn && document.contains(btn)) btn.disabled = false;
+}, true);
+
+/* ---------- customers: VIP and sleeping customers ---------- */
+const CT = [["all", "All"], ["vip", "VIP"], ["sleep", "Sleeping"], ["new", "One order"], ["sent", "Offer sent"], ["back", "Came back"]];
+V.customers = async params => {
+  const d = await api("crm_list"); S.crm = d; const C = d.cfg, T = d.today;
+  const F = S.cf || (S.cf = { tab: "all", q: "", sort: "spent", page: 1 }); if (params.tab) { F.tab = params.tab; F.page = 1; } if (params.q !== undefined) { F.q = params.q; F.tab = "all"; F.page = 1; }
+  const daysSince = c => dayDiff(T, new Date(c.last).toLocaleDateString("en-CA"));
+  d.customers.forEach(c => { c.ago = daysSince(c); c.vip = c.orders >= C.vipOrders || (C.vipSpent > 0 && c.spent >= C.vipSpent); c.sleep = c.ago >= C.sleepDays; const L = c.offers[c.offers.length - 1]; c.lastOffer = L || null; c.back = c.offers.some(x => x.re); });
+  const test = { all: () => true, vip: c => c.vip, sleep: c => c.sleep, new: c => c.orders === 1, sent: c => c.lastOffer && !c.lastOffer.re, back: c => c.back };
+  const q = F.q.trim().toLowerCase();
+  const L = d.customers.filter(test[F.tab]).filter(c => !q || [c.name, c.phone, c.district, c.top.join(" ")].join(" ").toLowerCase().includes(q))
+    .sort({ spent: (a, b) => b.spent - a.spent, orders: (a, b) => b.orders - a.orders, last: (a, b) => String(b.last).localeCompare(String(a.last)), ago: (a, b) => b.ago - a.ago }[F.sort]);
+  const per = 50, pages = Math.max(1, Math.ceil(L.length / per)); if (F.page > pages) F.page = 1;
+  const all = d.customers, offers = all.flatMap(c => c.offers), won = offers.filter(x => x.re), rep = all.filter(c => c.orders > 1).length;
+  const kindOf = c => c.vip && !c.sleep ? "vip" : "winback";
+  const rows = L.slice((F.page - 1) * per, F.page * per).map(c => `<tr>
+    <td><b>${esc(c.name || "—")}</b>${c.vip ? ` <span class="tag vip">VIP</span>` : ""}${c.sleep ? ` <span class="tag sleep">Sleeping</span>` : ""}<small class="muted">${esc(c.phone)}${c.district ? " · " + esc(c.district) : ""}</small></td>
+    <td data-l="Orders" class="n"><b>${c.orders}</b>${c.cancelled ? `<small class="muted">${c.cancelled} cancelled</small>` : ""}</td>
+    <td data-l="Spent" class="n"><b>${tk(c.spent)}</b><small class="muted">avg ${tk(c.spent / c.orders)}</small></td>
+    <td data-l="Last order"><span><a href="#orders" data-oq="${esc(c.lastOid)}">${oDate(c.last)}</a><small class="muted">${c.ago === 0 ? "today" : c.ago + " day" + (c.ago === 1 ? "" : "s") + " ago"}</small></span></td>
+    <td data-l="Buys"><small>${c.top.map(esc).join("<br>")}</small></td>
+    <td data-l="Offer">${c.lastOffer ? `<small>${c.lastOffer.kind === "vip" ? "VIP offer" : "Win-back"} ${oDate(c.lastOffer.at)} · ${esc(c.lastOffer.via)}${c.lastOffer.coupon ? " · " + esc(c.lastOffer.coupon) : ""}</small>${c.lastOffer.re ? `<small class="st ok">✓ ordered again ${esc(c.lastOffer.re)} · ${tk(c.lastOffer.reTotal)}</small>` : ""}` : ""}</td>
+    <td class="rowacts"><button type="button" class="btn sm" data-crmsend="${esc(c.phone)}|${kindOf(c)}">${kindOf(c) === "vip" ? "VIP offer" : "Win back"}</button><a class="btn sm ghost" href="#orders" data-oq="${esc(c.phone)}" title="Orders">Orders</a></td></tr>`).join("");
+  const bulkKind = F.tab === "vip" ? "vip" : F.tab === "sleep" ? "winback" : "";
+  return `<div class="head"><h1>Customers</h1><div class="acts"><button type="button" class="btn ghost" data-crmcfg>⚙ Settings</button><button type="button" class="btn ghost" data-crmcsv>Download CSV</button></div></div>
+  <div class="tiles">
+    <a class="tile" href="#customers?tab=all"><small>Customers</small><b>${all.length}</b><span>${rep} ordered more than once (${all.length ? Math.round(rep / all.length * 100) : 0}%)</span></a>
+    <a class="tile good" href="#customers?tab=vip"><small>VIP customers</small><b>${all.filter(c => c.vip).length}</b><span>${C.vipOrders}+ orders or ${tk(C.vipSpent)}+ spent</span></a>
+    <a class="tile ${all.filter(c => c.sleep).length ? "warn" : ""}" href="#customers?tab=sleep"><small>Sleeping</small><b>${all.filter(c => c.sleep).length}</b><span>no order for ${C.sleepDays}+ days</span></a>
+    <a class="tile" href="#customers?tab=back"><small>Came back after an offer</small><b>${won.length}</b><span>${offers.length ? Math.round(won.length / offers.length * 100) + "% of " + offers.length + " offers · " : ""}${tk(won.reduce((a, x) => a + x.reTotal, 0))}</span></a></div>
+  <p class="muted sm rmintro"><b>VIP</b>: your best customers; thank them with a VIP code. <b>Sleeping</b>: bought before but nothing for ${C.sleepDays} days; win them back with a coupon. Every customer gets their own one-order code; when they order again it shows under <b>Came back</b>.</p>
+  <div class="filters"><input class="in" type="search" placeholder="Search name, phone, district, product…" value="${esc(F.q)}" data-cf="q" aria-label="Search customers">
+    <select class="in" data-cf="sort" aria-label="Sort">${[["spent", "Spent most"], ["orders", "Most orders"], ["last", "Ordered last"], ["ago", "Longest asleep"]].map(([k, l]) => `<option value="${k}" ${F.sort === k ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+  <div class="chips">${CT.map(([k, l]) => `<button type="button" class="chip ${F.tab === k ? "on" : ""}" data-ctab="${k}"><b>${all.filter(test[k]).length}</b>${l}</button>`).join("")}</div>
+  ${bulkKind && L.length && d.sms ? `<div class="savebar"><span>Send ${bulkKind === "vip" ? "a VIP offer" : "a win-back offer"} by SMS to the <b>${L.length}</b> customer${L.length === 1 ? "" : "s"} shown, each with their own code${L.filter(c => c.lastOffer && Date.now() - c.lastOffer.at < 30 * 864e5).length ? ` (${L.filter(c => c.lastOffer && Date.now() - c.lastOffer.at < 30 * 864e5).length} got an offer in the last 30 days and are left out)` : ""}.</span><button type="button" class="btn" data-crmbulk="${bulkKind}">✉ Send to all</button></div>` : ""}
+  <div class="panel tablewrap">${L.length ? `<table class="ctab"><thead><tr><th>Customer</th><th>Orders</th><th>Spent</th><th>Last order</th><th>Buys most</th><th>Last offer</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : `<p class="muted pad">No customers here.</p>`}</div>
+  ${pager(F.page, pages, "data-cpage")}`;
+};
+async function crmSendForm(phone, kind) {
+  const c = S.crm.customers.find(x => x.phone === phone); if (!c) return;
+  const C = S.crm.cfg, cp = C[kind], want = S.crmCp ?? true;
+  let m; try { m = await api("crm_msg", { phone, name: c.name, kind, coupon: want }); } catch (e) { toast(e.message, true); return; }
+  const ph = waNum(phone), offer = cp.type === "percent" ? cp.value + "%" : cp.type === "ship" ? "free delivery" : tk(cp.value);
+  modal(`<h2>${kind === "vip" ? "VIP offer" : "Win back"}: ${esc(c.name || phone)}</h2>
+    <p class="muted sm">${esc(phone)} · ${c.orders} order${c.orders === 1 ? "" : "s"} · ${tk(c.spent)} · last ${oDate(c.last)} (${c.ago} days ago)</p>
+    <label class="check"><input type="checkbox" data-crmcp="${esc(phone)}|${kind}" ${want ? "checked" : ""}> Personal coupon (${esc(offer)} off, valid ${cp.days} days${cp.min ? `, on orders over ${tk(cp.min)}` : ""})</label>
+    ${m.code ? `<p class="cpcode">Coupon <b>${esc(m.code)}</b> <small class="muted">valid till ${fmtDay(m.exp)} · for one order · not shown on the shop's offer page</small></p>` : ""}
+    <form data-form="crmsend" data-p="${esc(phone)}" data-kind="${kind}" data-code="${esc(m.code)}">
+    <label>Message<textarea class="in" name="msg" rows="4" maxlength="600" data-rmmsg>${esc(m.msg)}</textarea><small class="muted" data-rmlen>${m.msg.length} letters · ${/[^\x00-\x7F]/.test(m.msg) ? Math.ceil(m.msg.length / 67) : Math.ceil(m.msg.length / 153)} SMS</small></label>
+    <div class="rmvia">${S.crm.sms ? `<button class="btn">✉ Send SMS</button>` : `<span class="muted sm">SMS is off in the shop (Admin → SMS).</span>`}
+      ${ph ? `<button type="button" class="btn ghost" data-crmvia="whatsapp">WhatsApp</button><a class="btn ghost" href="tel:+${ph}" data-crmvia="call">📞 Call</a>` : ""}
+      <button type="button" class="btn ghost" data-rmcopy>Copy</button></div></form>
+    <div class="macts"><span class="muted sm">WhatsApp and Call open on your phone; the offer is then marked as sent.</span><span class="grow"></span><button type="button" class="btn ghost" data-act="close">Cancel</button></div>`);
+}
+async function crmSend(f, via) {
+  const phone = f.dataset.p, c = S.crm.customers.find(x => x.phone === phone), msg = f.msg.value;
+  if (via === "whatsapp") window.open(`https://wa.me/${waNum(phone)}?text=${encodeURIComponent(msg)}`, "_blank", "noopener");
+  try { await api("crm_send", { phone, name: c.name, kind: f.dataset.kind, via, msg, coupon: f.dataset.code }); closeModal(); toast(via === "sms" ? "SMS sent" : "Marked as sent"); S.crmCp = null; rerender(); }
+  catch (e) { toast(e.message, true); }
+}
+function crmCfgForm() {
+  const C = S.crm.cfg, cpf = (k, l) => `<fieldset class="cpset"><legend>${l}</legend><div class="fgrid"><label>Coupon<select class="in" name="${k}.type">${[["percent", "Percent off"], ["flat", "Taka off"], ["ship", "Free delivery"]].map(([v, t]) => `<option value="${v}" ${C[k].type === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+    <label>Value<input class="in" type="number" name="${k}.value" min="0" step="any" value="${C[k].value}"></label><label>Valid for (days)<input class="in" type="number" name="${k}.days" min="1" max="90" value="${C[k].days}"></label><label>Minimum order (৳)<input class="in" type="number" name="${k}.min" min="0" value="${C[k].min}"></label></div></fieldset>`;
+  modal(`<h2>Customer settings</h2><form data-form="crmcfg">
+    <div class="fgrid"><label>Sleeping after (days without an order)<input class="in" type="number" name="sleepDays" min="14" max="730" value="${C.sleepDays}"></label>
+      <label>VIP from this many orders<input class="in" type="number" name="vipOrders" min="2" max="100" value="${C.vipOrders}"></label>
+      <label>…or this much spent (৳)<input class="in" type="number" name="vipSpent" min="0" value="${C.vipSpent}"></label></div>
+    ${cpf("winback", "Win-back coupon (sleeping customers)")}<label>Win-back message<textarea class="in" name="tplWinback" rows="3" maxlength="500">${esc(C.tplWinback)}</textarea></label>
+    ${cpf("vip", "VIP coupon")}<label>VIP message<textarea class="in" name="tplVip" rows="3" maxlength="500">${esc(C.tplVip)}</textarea></label>
+    <p class="muted sm">Use {name}, {code}, {offer}, {until}, {link} and {hotline}. Short English messages cost 1 SMS (160 letters); Bangla costs 1 SMS per 70 letters.</p>
+    <div class="macts"><span class="grow"></span><button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn">Save</button></div></form>`);
+}
+async function crmBulk(kind) {
+  const F = S.cf, q = F.q.trim().toLowerCase(), C = S.crm.cfg;
+  const L = S.crm.customers.filter(c => (kind === "vip" ? c.vip : c.sleep) && (!q || [c.name, c.phone, c.district, c.top.join(" ")].join(" ").toLowerCase().includes(q)) && !(c.lastOffer && Date.now() - c.lastOffer.at < 30 * 864e5));
+  if (!L.length) { toast("Everyone shown got an offer in the last 30 days", true); return; }
+  const cp = C[kind], offer = cp.type === "percent" ? cp.value + "%" : cp.type === "ship" ? "free delivery" : tk(cp.value);
+  if (!confirm(`Send ${L.length} SMS, each with its own ${offer} code? This uses your SMS balance.`)) return;
+  modal(`<h2>Sending…</h2><p data-crmprog>0 of ${L.length}</p><p class="muted sm">Keep this page open.</p>`);
+  let ok = 0, bad = 0;
+  for (const [n, c] of L.entries()) {
+    try { await api("crm_send", { phone: c.phone, name: c.name, kind, via: "sms", make: 1 }); ok++; } catch (e) { bad++; }
+    const p = $("[data-crmprog]"); if (p) p.textContent = `${n + 1} of ${L.length} · ${ok} sent${bad ? ` · ${bad} failed` : ""}`;
+  }
+  closeModal(); toast(`${ok} SMS sent${bad ? `, ${bad} failed (see Admin → SMS log in the shop)` : ""}`, !!bad); rerender();
+}
+
+document.addEventListener("click", async e => {
+  const el = e.target.closest && e.target.closest("[data-ctab],[data-cpage],[data-crmsend],[data-crmcfg],[data-crmcsv],[data-crmbulk],[data-crmvia],[data-oq]"); if (!el) return;
+  const d = el.dataset;
+  if (d.ctab) { S.cf.tab = d.ctab; S.cf.page = 1; history.replaceState(null, "", "#customers"); rerender(); }
+  else if (d.cpage) { S.cf.page = +d.cpage; render(); }
+  else if (d.crmsend) { const [p, k] = d.crmsend.split("|"); S.crmCp = null; crmSendForm(p, k); }
+  else if (d.crmcfg !== undefined) crmCfgForm();
+  else if (d.crmbulk) crmBulk(d.crmbulk);
+  else if (d.crmvia) { const f = $("[data-form=crmsend]"); if (f) crmSend(f, d.crmvia); }
+  else if (d.oq) { S.of = { tab: "all", q: d.oq, d: "all", page: 1, sel: {} }; }
+  else if (d.crmcsv !== undefined) { const q = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    dl([["Name", "Phone", "District", "Orders", "Spent", "First order", "Last order", "Days since", "VIP", "Sleeping", "Buys most"].join(",")].concat(S.crm.customers.map(c => [c.name, c.phone, c.district, c.orders, c.spent, new Date(c.first).toLocaleDateString("en-CA"), new Date(c.last).toLocaleDateString("en-CA"), c.ago, c.vip ? "yes" : "", c.sleep ? "yes" : "", c.top.join("; ")].map(q).join(","))), `customers-${today()}.csv`); }
+});
+document.addEventListener("change", e => {
+  const t = e.target, d = t.dataset || {};
+  if (d.crmcp) { const [p, k] = d.crmcp.split("|"); S.crmCp = t.checked; crmSendForm(p, k); }
+  else if (d.cf === "sort") { S.cf.sort = t.value; S.cf.page = 1; rerender(); }
+});
+document.addEventListener("input", e => {
+  const t = e.target, d = t.dataset || {};
+  if (d.cf === "q") { S.cf.q = t.value; S.cf.page = 1; clearTimeout(S.cft); S.cft = setTimeout(async () => { await rerender(); const n = $("[data-cf=q]"); if (n) { n.focus(); n.selectionStart = n.selectionEnd = n.value.length; } }, 300); }
+});
+document.addEventListener("submit", async e => {
+  const f = e.target, kind = f.dataset.form; if (kind !== "crmsend" && kind !== "crmcfg") return; e.preventDefault(); e.stopImmediatePropagation();
+  if (kind === "crmsend") return crmSend(f, "sms");
+  const x = Object.fromEntries(new FormData(f)), cp = k => ({ type: x[k + ".type"], value: +x[k + ".value"], days: +x[k + ".days"], min: +x[k + ".min"] });
+  try { await api("crm_cfg", { cfg: { sleepDays: +x.sleepDays, vipOrders: +x.vipOrders, vipSpent: +x.vipSpent, winback: cp("winback"), vip: cp("vip"), tplWinback: x.tplWinback, tplVip: x.tplVip } }); closeModal(); toast("Settings saved"); rerender(); }
+  catch (er) { toast(er.message, true); }
+}, true);
 
 /* ---------- re-order reminders ---------- */
 const RMT = [["due", "Remind now"], ["soon", "Coming up"], ["sent", "Reminded"], ["won", "Ordered again"], ["closed", "Closed"], ["days", "Product use time"]];
@@ -704,14 +991,9 @@ function rmCfgForm() {
 }
 
 document.addEventListener("click", async e => {
-  const el = e.target.closest && e.target.closest("[data-otab],[data-opage],[data-oopen],[data-oset],[data-rtab],[data-rpage],[data-rmsend],[data-rmset],[data-rmdays],[data-rmnote],[data-rmcfg],[data-rmwa],[data-rmcall],[data-rmcopy],[data-oq]"); if (!el) return;
+  const el = e.target.closest && e.target.closest("[data-rtab],[data-rpage],[data-rmsend],[data-rmset],[data-rmdays],[data-rmnote],[data-rmcfg],[data-rmwa],[data-rmcall],[data-rmcopy]"); if (!el) return;
   const d = el.dataset;
-  if (d.otab) { S.of.tab = d.otab; S.of.page = 1; history.replaceState(null, "", "#orders"); rerender(); }
-  else if (d.opage) { S.of.page = +d.opage; render(); }
-  else if (d.oopen) { if (e.target.closest("select,a,button")) return; orderModal(d.oopen); }
-  else if (d.oset) { const i = d.oset.lastIndexOf("|"); setOStatus(d.oset.slice(0, i), d.oset.slice(i + 1)); }
-  else if (d.oq) { S.of = { tab: "all", q: d.oq, page: 1 }; }
-  else if (d.rtab) { S.rf.tab = d.rtab; S.rf.page = 1; history.replaceState(null, "", "#reorder"); rerender(); }
+  if (d.rtab) { S.rf.tab = d.rtab; S.rf.page = 1; history.replaceState(null, "", "#reorder"); rerender(); }
   else if (d.rpage) { S.rf.page = +d.rpage; render(); }
   else if (d.rmsend) rmSendForm(d.rmsend);
   else if (d.rmcfg !== undefined) rmCfgForm();
@@ -728,15 +1010,13 @@ document.addEventListener("click", async e => {
 });
 document.addEventListener("change", async e => {
   const t = e.target, d = t.dataset || {};
-  if (d.ostatus) setOStatus(d.ostatus, t.value);
-  else if (d.rmdue) { try { await api("rm_edit", { id: +d.rmdue, due: t.value }); toast("Date saved"); rerender(); } catch (er) { toast(er.message, true); } }
+  if (d.rmdue) { try { await api("rm_edit", { id: +d.rmdue, due: t.value }); toast("Date saved"); rerender(); } catch (er) { toast(er.message, true); } }
   else if (d.pdays) { try { await api("pdays", { id: d.pdays, days: +t.value || 0 }); const p = S.byId[d.pdays]; p.days = +t.value || null; toast("Saved"); } catch (er) { toast(er.message, true); } }
   else if (d.rmcp) { S.rmCp = t.checked; rmSendForm(d.rmcp); }
 });
 document.addEventListener("input", e => {
   const t = e.target, d = t.dataset || {};
-  if (d.of) { S.of[d.of] = t.value; S.of.page = 1; clearTimeout(S.oft); S.oft = setTimeout(async () => { await rerender(); const n = $("[data-of]"); if (n) { n.focus(); n.selectionStart = n.selectionEnd = n.value.length; } }, 300); }
-  else if (d.rf) { S.rf[d.rf] = t.value; S.rf.page = 1; clearTimeout(S.rft); S.rft = setTimeout(async () => { await rerender(); const n = $(`[data-rf="${d.rf}"]`); if (n) { n.focus(); n.selectionStart = n.selectionEnd = n.value.length; } }, 300); }
+  if (d.rf) { S.rf[d.rf] = t.value; S.rf.page = 1; clearTimeout(S.rft); S.rft = setTimeout(async () => { await rerender(); const n = $(`[data-rf="${d.rf}"]`); if (n) { n.focus(); n.selectionStart = n.selectionEnd = n.value.length; } }, 300); }
   else if ("rmmsg" in d) { const v = t.value, n = $("[data-rmlen]"); if (n) n.textContent = `${v.length} letters · ${/[^\x00-\x7F]/.test(v) ? Math.ceil(v.length / 67) : Math.ceil(v.length / 153)} SMS`; }
 });
 document.addEventListener("submit", async e => {
@@ -759,7 +1039,7 @@ function route() {
 let renderN = 0;
 async function render(keepScroll) {
   const r = route(), n = ++renderN, app = $("#app"), y = scrollY;
-  $$(".side a").forEach(a => a.classList.toggle("on", a.dataset.r === (r.name === "purchase-new" ? "purchases" : r.name)));
+  $$(".side a").forEach(a => a.classList.toggle("on", a.dataset.r === ({ "purchase-new": "purchases", order: "orders", "order-edit": "orders" }[r.name] || r.name)));
   document.body.classList.remove("navopen"); $(".scrim").hidden = true; Scanner.stop();
   try {
     const html = await V[r.name](r.params);
