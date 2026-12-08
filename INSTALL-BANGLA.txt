@@ -1,0 +1,44 @@
+Own Beauty Inventory — inventory.ownbeauty.com.bd চালু করার নিয়ম
+================================================================
+
+এটা দোকানের (ownbeauty.com.bd) থেকে আলাদা project, কিন্তু একই database ব্যবহার করে।
+তাই এখানে quantity বা দাম বদলালে দোকানেও সাথে সাথে বদলে যাবে। Login: দোকানের admin username/password।
+
+ধাপ ১: subdomain-এর ফোল্ডার ঠিক করুন
+  cPanel → "Domains" → inventory.ownbeauty.com.bd → "Manage"
+  • Document Root দেখুন। এটা যেন public_html না হয় (ওটা দোকানের ফোল্ডার)।
+  • ঠিক থাকবে: inventory.ownbeauty.com.bd   (পুরো পথ: /home/আপনার-cpanel-নাম/inventory.ownbeauty.com.bd)
+  • public_html থাকলে বদলে inventory.ownbeauty.com.bd লিখে Update চাপুন।
+
+ধাপ ২: ফাইল আপলোড করুন
+  • এই লিংক থেকে zip নামান:
+      https://github.com/rajibkumarbormon/ownbeauty_inventory/archive/refs/heads/main.zip
+  • cPanel → File Manager → inventory.ownbeauty.com.bd ফোল্ডার খুলুন
+  • Upload → zip আপলোড → zip-এর উপর ডান ক্লিক → Extract
+  • একটা ফোল্ডার হবে "ownbeauty_inventory-main"। এর ভিতরের সব ফাইল (Select All → Move)
+    inventory.ownbeauty.com.bd ফোল্ডারে সরিয়ে দিন। তারপর খালি ফোল্ডার আর zip মুছে দিন।
+  • Settings → "Show Hidden Files" চালু করে দেখুন .htaccess আছে কিনা।
+
+ধাপ ৩: খুলুন
+  https://inventory.ownbeauty.com.bd
+  • দোকানের admin username আর password দিয়ে login করুন।
+  • কিছু ভরতে হয় না: inventory নিজেই পাশের public_html/config.php থেকে database খুঁজে নেয়।
+
+  যদি লেখা আসে "Inventory is not connected yet":
+  • config.sample.php-এর নাম বদলে config.php করুন
+  • public_html/config.php খুলে DB_DSN, DB_USER, DB_PASS-এর ৩টা লাইন কপি করে এখানে বসান
+  • SHOP_DIR-এ দোকানের ফোল্ডারের পুরো পথ দিন (যেমন /home/আপনার-cpanel-নাম/public_html)
+
+ধাপ ৪: https (SSL)
+  cPanel → "SSL/TLS Status" → inventory.ownbeauty.com.bd টিক দিয়ে "Run AutoSSL"
+  (Cloudflare ব্যবহার করলে DNS-এ inventory নামে CNAME → ownbeauty.com.bd, Proxied)
+
+নতুন version এলে
+  Inventory-তে উপরে "Update" → "Update now"। GitHub থেকে নতুন ফাইল নিজে নিজে বসে যাবে।
+  config.php কখনো বদলায় না। (Repository Public থাকতে হবে।)
+
+জানা জরুরি
+  • দোকানের admin-এর "Inventory" পাতাও কাজ করবে, একই data দেখায়। কিন্তু দোকানের admin-এ
+    "Set up inventory.ownbeauty.com.bd" বাটন আর চাপবেন না: ওটা subdomain-কে আবার দোকানের ফোল্ডারে নিয়ে যায়।
+  • Backup: cPanel → Backup → MySQL database (দোকান আর inventory একই database-এ)।
+  • সমস্যা হলে কোন ধাপে আর স্ক্রিনে কী লেখা আসছে তার screenshot পাঠাবেন।

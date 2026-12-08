@@ -1,0 +1,183 @@
+<?php
+// Own Beauty Inventory: shared helpers. Do not open this file in the browser.
+if (!defined('INV')) { http_response_code(404); exit; }
+
+// ---------------- settings ----------------
+// 1) config.php in this folder, if there is one (see config.sample.php)
+// 2) otherwise the shop's own config.php, found next to this folder (…/public_html/config.php), so there is nothing to fill in
+if (is_file(__DIR__ . '/config.php')) require __DIR__ . '/config.php';
+else foreach ([dirname(__DIR__) . '/public_html', dirname(__DIR__, 2) . '/public_html'] as $shop) {
+  if (is_file("$shop/config.php")) { require "$shop/config.php"; if (!defined('SHOP_DIR')) define('SHOP_DIR', $shop); break; }
+}
+if (!defined('DB_DSN')) {
+  http_response_code(503); header('Content-Type: text/html; charset=utf-8');
+  echo '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><div style="font:16px/1.5 system-ui,sans-serif;max-width:560px;margin:40px auto;padding:24px">'
+    . '<h1 style="color:#A8235A">Inventory is not connected yet</h1><p>The shop\'s database settings were not found. Copy <b>config.sample.php</b> to <b>config.php</b> in this folder and fill it in (see INSTALL-BANGLA.txt).</p></div>';
+  exit;
+}
+if (!defined('SHOP_URL')) define('SHOP_URL', 'https://ownbeauty.com.bd');
+if (!defined('SHOP_DIR')) define('SHOP_DIR', '');
+const INV_REPO = 'rajibkumarbormon/ownbeauty_inventory';
+const INV_BRANCH = 'main';
+const INV_LOW = 10;   // this many or fewer = low stock
+const INV_TYPES = ['in' => 'Stock in', 'out' => 'Stock out', 'sale' => 'Sold (offline)', 'damage' => 'Damaged / expired', 'return' => 'Customer return', 'adjust' => 'Count correction', 'purchase' => 'Purchase'];
+
+// ---------------- database ----------------
+function inv_pdo(): PDO {
+  static $pdo = null;
+  if ($pdo) return $pdo;
+  $pdo = new PDO(DB_DSN, DB_USER, DB_PASS, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
+  return $pdo;
+}
+function inv_mysql(): bool { return inv_pdo()->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql'; }
+function inv_now(): int { return (int) round(microtime(true) * 1000); }
+
+function inv_meta_get(string $k): ?string {
+  try { $s = inv_pdo()->prepare('SELECT v FROM ob_meta WHERE k=?'); $s->execute([$k]); $r = $s->fetch(); return $r ? $r['v'] : null; }
+  catch (Throwable $e) { return null; }
+}
+function inv_meta_set(string $k, string $v): void {
+  $sql = inv_mysql() ? 'INSERT INTO ob_meta (k,v) VALUES (?,?) ON DUPLICATE KEY UPDATE v=VALUES(v)' : 'INSERT INTO ob_meta (k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v';
+  inv_pdo()->prepare($sql)->execute([$k, $v]);
+}
+
+/** The inventory's own tables. The shop's tables (ob_docs, ob_meta, ob_users) are only read and updated, never changed in shape. */
+function inv_schema(): void {
+  static $done = false; if ($done) return; $done = true;
+  if (inv_meta_get('inv_schema') === '1') return;
+  $pdo = inv_pdo();
+  if (inv_mysql()) {
+    $t = 'ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci';
+    $pdo->exec("CREATE TABLE IF NOT EXISTS inv_moves (id BIGINT AUTO_INCREMENT PRIMARY KEY, pid VARCHAR(191) NOT NULL, type VARCHAR(16) NOT NULL, qty INT NOT NULL, qty_before INT NOT NULL, qty_after INT NOT NULL, cost DECIMAL(12,2) NULL, note VARCHAR(255) NOT NULL DEFAULT '', ref BIGINT NULL, user VARCHAR(80) NOT NULL DEFAULT '', created BIGINT NOT NULL, KEY pid (pid, created), KEY created (created), KEY ref (ref)) $t");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS inv_suppliers (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(120) NOT NULL, phone VARCHAR(40) NOT NULL DEFAULT '', address VARCHAR(255) NOT NULL DEFAULT '', note VARCHAR(255) NOT NULL DEFAULT '', created BIGINT NOT NULL) $t");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS inv_purchases (id BIGINT AUTO_INCREMENT PRIMARY KEY, supplier_id INT NULL, supplier VARCHAR(120) NOT NULL DEFAULT '', ref VARCHAR(80) NOT NULL DEFAULT '', day VARCHAR(10) NOT NULL, items LONGTEXT NOT NULL, total DECIMAL(12,2) NOT NULL DEFAULT 0, paid DECIMAL(12,2) NOT NULL DEFAULT 0, note VARCHAR(255) NOT NULL DEFAULT '', user VARCHAR(80) NOT NULL DEFAULT '', created BIGINT NOT NULL, KEY supplier_id (supplier_id), KEY day (day)) $t");
+  } else {
+    $pdo->exec("CREATE TABLE IF NOT EXISTS inv_moves (id INTEGER PRIMARY KEY AUTOINCREMENT, pid TEXT NOT NULL, type TEXT NOT NULL, qty INTEGER NOT NULL, qty_before INTEGER NOT NULL, qty_after INTEGER NOT NULL, cost REAL NULL, note TEXT NOT NULL DEFAULT '', ref INTEGER NULL, user TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL)");
+    $pdo->exec("CREATE INDEX IF NOT EXISTS inv_moves_pid ON inv_moves (pid, created)");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS inv_suppliers (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, phone TEXT NOT NULL DEFAULT '', address TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL)");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS inv_purchases (id INTEGER PRIMARY KEY AUTOINCREMENT, supplier_id INTEGER NULL, supplier TEXT NOT NULL DEFAULT '', ref TEXT NOT NULL DEFAULT '', day TEXT NOT NULL, items TEXT NOT NULL, total REAL NOT NULL DEFAULT 0, paid REAL NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '', user TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL)");
+  }
+  inv_meta_set('inv_schema', '1');
+}
+
+// ---------------- the shop's documents (products, purchase prices) ----------------
+function inv_doc(string $col, string $id): ?array {
+  $s = inv_pdo()->prepare('SELECT data FROM ob_docs WHERE col=? AND id=?'); $s->execute([$col, $id]); $r = $s->fetch();
+  return $r ? (json_decode($r['data'], true) ?: []) : null;
+}
+/** every document of one collection: id => data */
+function inv_docs(string $col): array {
+  $s = inv_pdo()->prepare('SELECT id, data FROM ob_docs WHERE col=?'); $s->execute([$col]); $out = [];
+  foreach ($s as $r) $out[$r['id']] = json_decode($r['data'], true) ?: [];
+  return $out;
+}
+function inv_doc_put(string $col, string $id, array $data): void {
+  $sql = inv_mysql()
+    ? 'INSERT INTO ob_docs (col,id,data,updated) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE data=VALUES(data), updated=VALUES(updated)'
+    : 'INSERT INTO ob_docs (col,id,data,updated) VALUES (?,?,?,?) ON CONFLICT(col,id) DO UPDATE SET data=excluded.data, updated=excluded.updated';
+  inv_pdo()->prepare($sql)->execute([$col, $id, json_encode($data, JSON_UNESCAPED_UNICODE), inv_now()]);
+  inv_shop_changed($col);
+}
+/** Tell the shop something changed: its open pages reload the collection, and product pages are made again (shop page cache). */
+function inv_shop_changed(string $col): void {
+  inv_meta_set('v_' . $col, (string) inv_now());
+  if ($col === 'products' && SHOP_DIR !== '') { $f = rtrim(SHOP_DIR, '/') . '/cache/pages/.stamp'; if (is_dir(dirname($f))) @touch($f); }
+}
+/** Prices changed here must not be put back by the shop's "Update website" (the shop keeps a list of fields changed by hand). */
+function inv_mark_edited(string $pid, array $fields): void {
+  if (strlen($pid) > 61 || !$fields) return;
+  $ed = json_decode((string)(inv_meta_get('pe_' . $pid) ?? ''), true) ?: [];
+  foreach ($fields as $f) $ed[$f] = 1;
+  inv_meta_set('pe_' . $pid, json_encode($ed));
+}
+function inv_name(array $p): string {
+  $n = trim((string)($p['n'] ?? '')); $b = trim((string)($p['b'] ?? ''));
+  return $b !== '' && stripos($n, $b) === false ? "$b $n" : $n;
+}
+
+/**
+ * Change one product's quantity and write it in the history, in one step (two people saving at once never lose a count).
+ * $mode 'add': $qty is added (negative takes away). 'set': the quantity becomes $qty.
+ * Returns [before, after].
+ */
+function inv_stock(string $pid, string $mode, int $qty, string $type, string $note = '', ?int $ref = null, ?float $cost = null, ?array $alsoSet = null): array {
+  $pdo = inv_pdo(); $my = inv_mysql();
+  $pdo->exec($my ? 'START TRANSACTION' : 'BEGIN IMMEDIATE');
+  try {
+    $s = $pdo->prepare('SELECT data FROM ob_docs WHERE col=? AND id=?' . ($my ? ' FOR UPDATE' : '')); $s->execute(['products', $pid]); $r = $s->fetch();
+    if (!$r) throw new RuntimeException('Product not found');
+    $p = json_decode($r['data'], true) ?: [];
+    $before = (int)($p['stock'] ?? 0);
+    $after = $mode === 'set' ? $qty : $before + $qty;
+    if ($after < 0) throw new RuntimeException(inv_name($p) . ": only $before in stock, cannot take away " . abs($qty));
+    $p['stock'] = $after;
+    if (!empty($p['wsOut'])) unset($p['wsOut']);   // a quantity set by hand ends the "out at wholesale" hold
+    if ($alsoSet) $p = array_merge($p, $alsoSet);
+    $pdo->prepare('UPDATE ob_docs SET data=?, updated=? WHERE col=? AND id=?')->execute([json_encode($p, JSON_UNESCAPED_UNICODE), inv_now(), 'products', $pid]);
+    if ($after !== $before || $type !== 'adjust')
+      $pdo->prepare('INSERT INTO inv_moves (pid,type,qty,qty_before,qty_after,cost,note,ref,user,created) VALUES (?,?,?,?,?,?,?,?,?,?)')
+        ->execute([$pid, $type, $after - $before, $before, $after, $cost, mb_substr($note, 0, 250), $ref, inv_user_label(), inv_now()]);
+    $pdo->exec('COMMIT');
+  } catch (Throwable $e) { $pdo->exec('ROLLBACK'); throw $e; }
+  inv_shop_changed('products');
+  return [$before, $after];
+}
+/** Purchase price lives in the shop's private "inv" collection, as the shop's own inventory page keeps it. */
+function inv_set_cost(string $pid, ?float $cost): void {
+  $iv = inv_doc('inv', $pid) ?? [];
+  if ($cost === null) unset($iv['cost'], $iv['costAt'], $iv['costBy']);
+  else { $iv['cost'] = round($cost, 2); $iv['costAt'] = time(); $iv['costBy'] = 'inventory'; }
+  inv_doc_put('inv', $pid, $iv);
+}
+
+// ---------------- sign in (the shop's owner and admin accounts) ----------------
+function inv_session(): void {
+  if (session_status() === PHP_SESSION_ACTIVE) return;
+  $https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
+  session_name('obinv');
+  session_set_cookie_params(['lifetime' => 0, 'path' => '/', 'secure' => $https, 'httponly' => true, 'samesite' => 'Strict']);
+  session_start();
+}
+function inv_user(): ?array {
+  static $u = false; if ($u !== false) return $u;
+  inv_session(); $u = null;
+  if (empty($_SESSION['inv_uid'])) return null;
+  $s = inv_pdo()->prepare('SELECT * FROM ob_users WHERE id=?'); $s->execute([(int)$_SESSION['inv_uid']]); $r = $s->fetch();
+  if (!$r || !$r['active'] || !in_array($r['role'], ['owner', 'admin'], true) || ($_SESSION['inv_pw'] ?? '') !== substr(hash('sha256', $r['pass']), 0, 16)) { unset($_SESSION['inv_uid']); return null; }
+  return $u = $r;
+}
+function inv_user_label(): string { $u = inv_user(); return $u ? (string)($u['name'] ?: $u['username'] ?: $u['email'] ?: ('#' . $u['id'])) : 'system'; }
+function inv_ip(): string { return $_SERVER['HTTP_CF_CONNECTING_IP'] ?? $_SERVER['REMOTE_ADDR'] ?? '0'; }
+function inv_rate_hit(string $key, int $max, int $seconds): bool {
+  $k = 'rl_inv_' . md5($key); $now = time(); $v = inv_meta_get($k);
+  [$n, $t] = $v ? array_map('intval', explode('|', $v)) : [0, $now];
+  if ($now - $t > $seconds) { $n = 0; $t = $now; }
+  $n++; inv_meta_set($k, "$n|$t");
+  return $n > $max;
+}
+/** Log in with username, email or phone and the same password as the shop admin. Returns an error message, or '' when signed in. */
+function inv_login(string $who, string $pass): string {
+  $who = trim($who);
+  if ($who === '' || $pass === '') return 'Enter your username and password.';
+  if (inv_rate_hit('login' . inv_ip(), 10, 900)) return 'Too many tries. Wait 15 minutes and try again.';
+  $phone = preg_replace('/\D/', '', $who); if (strpos($phone, '880') === 0) $phone = substr($phone, 2);
+  $s = inv_pdo()->prepare('SELECT * FROM ob_users WHERE username=? OR email=? OR (phone<>\'\' AND phone=?)'); $s->execute([$who, strtolower($who), $phone]);
+  foreach ($s->fetchAll() as $u) {
+    if (!password_verify($pass, $u['pass'])) continue;
+    if (!$u['active'] || !in_array($u['role'], ['owner', 'admin'], true)) return 'This account cannot open the inventory. Only the shop owner and admins can.';
+    session_regenerate_id(true);
+    $_SESSION['inv_uid'] = (int)$u['id']; $_SESSION['inv_pw'] = substr(hash('sha256', $u['pass']), 0, 16);
+    return '';
+  }
+  return 'Wrong username or password.';
+}
+function inv_csrf(): string { inv_session(); if (empty($_SESSION['inv_csrf'])) $_SESSION['inv_csrf'] = bin2hex(random_bytes(16)); return $_SESSION['inv_csrf']; }
+
+function inv_json($x, int $code = 200): void {
+  http_response_code($code);
+  header('Content-Type: application/json; charset=utf-8');
+  header('Cache-Control: no-store');
+  echo json_encode($x, JSON_UNESCAPED_UNICODE);
+  exit;
+}
+function inv_h(string $s): string { return htmlspecialchars($s, ENT_QUOTES, 'UTF-8'); }

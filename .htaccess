@@ -1,0 +1,36 @@
+# Own Beauty Inventory
+Options -Indexes
+DirectoryIndex index.php
+
+<IfModule mod_rewrite.c>
+RewriteEngine On
+RewriteRule ^\.well-known/ - [L]
+# always https
+RewriteCond %{HTTPS} !=on
+RewriteCond %{HTTP:X-Forwarded-Proto} !=https
+RewriteRule ^(.*)$ https://%{HTTP_HOST}/$1 [R=301,L]
+# old links from the shop's admin (/admin/inventory) open the app
+RewriteRule ^admin(/.*)?$ / [R=302,L]
+# never serve hidden files (.git, .env ...) except the SSL check folder
+RewriteRule (^|/)\.(?!well-known/) - [F,L]
+</IfModule>
+
+# settings, helpers, notes and the test folder are never downloadable
+<FilesMatch "^(config|config\.sample|lib)\.php$|^\.|^error_log$|\.(zip|txt|md|log|ini|bak|sql|env|sqlite)$">
+  Require all denied
+</FilesMatch>
+<Files "robots.txt">
+  Require all granted
+</Files>
+RedirectMatch 404 ^/test(/|$)
+
+<IfModule mod_headers.c>
+Header always set X-Robots-Tag "noindex, nofollow"
+Header always set X-Content-Type-Options "nosniff"
+Header always set X-Frame-Options "DENY"
+Header always set Referrer-Policy "same-origin"
+</IfModule>
+
+<IfModule mod_deflate.c>
+AddOutputFilterByType DEFLATE text/html text/css application/javascript application/json
+</IfModule>
