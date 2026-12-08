@@ -243,3 +243,11 @@ ul.tips{margin:0;padding-left:18px;display:grid;gap:6px}
 .week .day{display:grid;justify-items:center;min-width:54px;padding:6px 8px;border-radius:10px;background:var(--bg,#FFF5F8);text-decoration:none;color:inherit}
 .week .day b{font-size:16px}.week .day.has{background:#FFE8EF;color:#A8235A}
 .ormline{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:4px;font-size:12.5px}.ormline input{width:auto;padding:3px 6px}
+/* messages */
+.navbadge{margin-left:auto;background:var(--pink);color:#fff;border-radius:99px;font-size:11px;padding:1px 7px;font-weight:700}
+.msglist{display:grid;gap:10px}.msg{display:grid;gap:6px}.msg.done{opacity:.75}
+.msgtop{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}.msgtop a{color:var(--plum)}
+.msgtext{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.msg .rowacts{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.msgq{margin:8px 0;padding:8px 12px;border-left:3px solid var(--line);background:var(--bg);white-space:pre-wrap;max-height:160px;overflow:auto}
+.msgsend label{display:grid;gap:6px;font-size:13px;font-weight:600}.msgsend .chips{margin:0}.msgres ul{margin:6px 0;padding-left:18px}

@@ -23,7 +23,7 @@ try {
   $need = ['save' => ['stock'], 'barcode' => ['stock'], 'move' => ['stock'], 'moves' => ['stock', 'reports'], 'report' => ['reports'],
     'wscfg' => ['wholesale'], 'wssync' => ['wholesale'], 'wsitems' => ['wholesale'], 'wssugg' => ['wholesale'], 'wslink' => ['wholesale'],
     'orders' => ['orders'], 'order_status' => ['orders'], 'order_op' => ['orders'],
-    'crm_list' => ['customers'], 'crm_cfg' => ['customers'], 'crm_msg' => ['customers'], 'crm_send' => ['customers'],
+    'crm_list' => ['customers'], 'crm_cfg' => ['customers'], 'crm_msg' => ['customers'], 'crm_send' => ['customers'], 'msg_list' => ['customers'], 'msg_done' => ['customers'], 'msg_rcpt' => ['customers'], 'msg_send' => ['customers'],
     'rv_list' => ['reorder'], 'rv_cfg' => ['reorder'], 'rv_msg' => ['reorder'], 'rv_send' => ['reorder'], 'rv_edit' => ['reorder'],
     'rm_list' => ['reorder'], 'rm_cfg' => ['reorder'], 'rm_edit' => ['reorder'], 'rm_msg' => ['reorder'], 'rm_send' => ['reorder'], 'pdays' => ['reorder', 'stock'],
     'suppliers' => ['purchases'], 'supplier' => ['purchases'], 'supplier_del' => ['purchases'], 'purchases' => ['purchases'], 'purchase' => ['purchases'], 'purchase_new' => ['purchases'], 'purchase_paid' => ['purchases']];
@@ -355,6 +355,57 @@ try {
     inv_json(['ok' => true]);
   }
 
+  // ---- messages: what customers wrote on the website, and SMS to customers ----
+  case 'msg_list': {
+    require_once __DIR__ . '/orders.php';
+    $done = json_decode((string)inv_meta_get('inv_msg_done'), true) ?: [];
+    $msgs = [];
+    foreach (inv_docs('messages') as $doc => $d) foreach ((array)($d['list'] ?? []) as $i => $m) {
+      if (!is_array($m)) continue;
+      $key = inv_msg_key((string)$doc, $m);
+      $msgs[] = ['key' => $key, 'doc' => (string)$doc, 'name' => mb_substr((string)($m['name'] ?? ''), 0, 80), 'phone' => mb_substr((string)($m['phone'] ?? ''), 0, 30),
+        'text' => mb_substr((string)($m['text'] ?? ''), 0, 2000), 'date' => (string)($m['date'] ?? ''), 'done' => $done[$key] ?? null];
+    }
+    usort($msgs, fn($a, $b) => strcmp($b['date'], $a['date']));
+    $sms = false; $log = []; $month = 0;
+    if (inv_shop_lib()) { $c = ob_sms_cfg(); $sms = !empty($c['on']) && ($c['key'] !== '' || $c['provider'] === 'custom');
+      $log = array_slice(json_decode((string)ob_meta_get('sms_log'), true) ?: [], 0, 300); $month = (int)(ob_meta_get('sms_n_' . date('Ym')) ?? 0); }
+    inv_json(['messages' => $msgs, 'sms' => $sms, 'log' => $log, 'month' => $month, 'statuses' => INV_ORDER_STATUSES]);
+  }
+  case 'msg_done': {   // mark a website message as answered (or not)
+    if (!$post) break;
+    $key = preg_replace('/[^a-f0-9]/', '', (string)($in['key'] ?? '')); if (strlen($key) !== 16) inv_json(['error' => 'bad key'], 400);
+    $done = json_decode((string)inv_meta_get('inv_msg_done'), true) ?: [];
+    if (!empty($in['done'])) $done[$key] = ['by' => inv_user_label(), 'at' => inv_now(), 'via' => $str($in['via'] ?? '', 20)]; else unset($done[$key]);
+    inv_meta_set('inv_msg_done', json_encode($done, JSON_UNESCAPED_UNICODE));
+    inv_json(['ok' => true]);
+  }
+  case 'msg_rcpt': {   // customers to send to: by order status (and how recent), or every customer
+    require_once __DIR__ . '/orders.php';
+    $st = (string)($in['status'] ?? 'all'); $days = max(0, min(3650, (int)($in['days'] ?? 30)));
+    $since = $days ? gmdate('Y-m-d', time() - $days * 86400) : '';
+    $out = []; $seen = [];
+    foreach (inv_orders() as $o) {   // newest first: each number once, with its newest matching order
+      if ($st !== 'all' && $o['status'] !== $st) continue;
+      if ($since !== '' && substr((string)($o['date'] ?? ''), 0, 10) < $since) continue;
+      $ph = inv_phone((string)($o['phone'] ?? '')); if (!$ph || isset($seen[$ph])) continue; $seen[$ph] = 1;
+      $out[] = ['p' => $ph, 'n' => trim((string)($o['name'] ?? '')), 'o' => (string)$o['id']];
+      if (count($out) >= 2000) break;
+    }
+    inv_json(['to' => $out]);
+  }
+  case 'msg_send': {   // your own SMS to one or many customers, a few at a time: [{p: phone, n: name, o: order}]
+    if (!$post) break;
+    require_once __DIR__ . '/orders.php';
+    if (!inv_shop_lib()) inv_json(['error' => "The shop's SMS settings were not found."], 409);
+    $msg = $str($in['message'] ?? '', 480); if ($msg === '') inv_json(['error' => 'Write a message first.'], 422);
+    $to = array_slice((array)($in['to'] ?? []), 0, 25); $res = []; $c = ob_sms_cfg(); $hot = (string)(ob_store()['hotline'] ?? '');
+    foreach ($to as $r) { $r = (array)$r; $ph = (string)($r['p'] ?? ''); $o = $str($r['o'] ?? '', 40);
+      $text = ob_fill($msg, ['name' => trim((string)($r['n'] ?? '')) ?: 'Customer', 'order' => $o, 'shop' => 'Own Beauty BD', 'hotline' => $hot, 'website' => 'ownbeauty.com.bd']);
+      [$ok, $info] = ob_sms_send($ph, $text, $c, true, 'custom', $o); $res[] = ['p' => $ph, 'ok' => $ok, 'info' => $info]; }
+    inv_json(['ok' => true, 'results' => $res]);
+  }
+
   // ---- review requests ----
   case 'rv_list': {
     require_once __DIR__ . '/orders.php';
@@ -624,7 +675,7 @@ try {
   }
 
   case 'me':
-    inv_json_then(['user' => ['name' => inv_user_label(), 'role' => $u['role']], 'perms' => inv_perms($u)['inv'], 'owner' => $u['role'] === 'owner', 'types' => INV_TYPES, 'low' => INV_LOW, 'shop' => SHOP_URL, 'version' => (string)(inv_meta_get('inv_version') ?? '')], function () { session_write_close(); require_once __DIR__ . '/wholesale.php'; ws_maybe_sync(); });
+    inv_json_then(['user' => ['name' => inv_user_label(), 'role' => $u['role']], 'perms' => inv_perms($u)['inv'], 'owner' => $u['role'] === 'owner', 'newmsg' => inv_can('customers') ? inv_msg_new() : 0, 'types' => INV_TYPES, 'low' => INV_LOW, 'shop' => SHOP_URL, 'version' => (string)(inv_meta_get('inv_version') ?? '')], function () { session_write_close(); require_once __DIR__ . '/wholesale.php'; ws_maybe_sync(); });
   }
   inv_json(['error' => 'unknown action'], 400);
 } catch (Throwable $e) {

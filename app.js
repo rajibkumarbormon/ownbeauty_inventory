@@ -26,9 +26,9 @@ async function loadProducts(force) {
   S.products = d.products; S.low = d.low; S.shop = d.shop; S.byId = {};
   d.products.forEach(p => S.byId[p.id] = p);
 }
-async function loadMe() { const d = await api("me"); S.types = d.types; S.low = d.low; S.shop = d.shop; S.perms = d.perms || null; S.owner = !!d.owner; navPerms(); }
+async function loadMe() { const d = await api("me"); S.types = d.types; S.low = d.low; S.shop = d.shop; S.perms = d.perms || null; S.owner = !!d.owner; navPerms(); msgBadge(d.newmsg || 0); }
 /* staff permissions: which page needs which access (the owner sets them on the Users page) */
-const ROUTEPERM = { orders: "orders", order: "orders", "order-edit": "orders", customers: "customers", reorder: "reorder", stock: "stock", scan: "stock", purchases: "purchases", "purchase-new": "purchases", suppliers: "purchases", wholesale: "wholesale", report: "reports", history: ["reports", "stock"], users: "owner", reviews: "reorder" };
+const ROUTEPERM = { orders: "orders", order: "orders", "order-edit": "orders", customers: "customers", reorder: "reorder", stock: "stock", scan: "stock", purchases: "purchases", "purchase-new": "purchases", suppliers: "purchases", wholesale: "wholesale", report: "reports", history: ["reports", "stock"], users: "owner", reviews: "reorder", messages: "customers" };
 function canRoute(name) { const k = ROUTEPERM[name]; if (!k || !S.perms) return true; if (k === "owner") return S.owner; return [].concat(k).some(x => S.perms.includes(x)); }
 function navPerms() { $$(".side a[data-r]").forEach(a => a.hidden = !canRoute(a.dataset.r)); }
 
@@ -1297,6 +1297,136 @@ document.addEventListener("submit", async e => {
   try {
     if (kind === "rvsend") { await api("rv_send", { id: +f.elements.id.value, via: "sms", msg: f.elements.msg.value }); closeModal(); toast("SMS sent"); rerender(); }
     else { const g = n => f.elements[n].value; await api("rv_cfg", { cfg: { on: f.elements.on.checked, delay: +g("delay"), tpl: g("tpl"), reward: { type: g("type"), value: +g("value"), min: +g("min"), days: +g("days") } } }); closeModal(); toast("Saved"); rerender(); }
+  } catch (er) { toast(er.message, true); }
+  if (btn && document.contains(btn)) btn.disabled = false;
+});
+
+/* ---------- messages: what customers wrote on the website, and SMS to customers ---------- */
+const MSGT = [["inbox", "Website messages"], ["send", "Send SMS"], ["log", "SMS history"]];
+const smsLen = v => { const u = /[^\x00-\x7F]/.test(v), n = v.length; return n ? (u ? (n <= 70 ? 1 : Math.ceil(n / 67)) : (n <= 160 ? 1 : Math.ceil(n / 153))) : 0; };
+function msgBadge(n) { const b = $("#msgbadge"); if (b) { b.textContent = n > 99 ? "99+" : n; b.hidden = !n; } }
+V.messages = async params => {
+  const d = await api("msg_list"); S.msg = d;
+  const F = S.mf || (S.mf = { tab: "inbox", box: "new", q: "", mode: "status", num: "", status: "Delivered", days: 30, paste: "", msg: "", to: null, lq: "", ltype: "" });
+  if (params.tab) F.tab = params.tab;
+  const M = d.messages, isNew = m => !m.done; msgBadge(M.filter(isNew).length);
+  const head = `<div class="head"><h1>Messages &amp; SMS</h1><div class="acts">${d.sms ? `<span class="muted sm">SMS sent this month: <b>${d.month}</b></span>` : `<span class="st low">SMS is off in the shop (Admin → SMS)</span>`}</div></div>
+  <div class="chips">${MSGT.map(([k, l]) => `<button type="button" class="chip ${F.tab === k ? "on" : ""}" data-mtab="${k}">${k === "inbox" ? `<b>${M.filter(isNew).length}</b>` : ""}${l}</button>`).join("")}</div>`;
+  if (F.tab === "send") return head + msgSendTab();
+  if (F.tab === "log") return head + msgLogTab();
+  const q = F.q.trim().toLowerCase(), L = M.filter(m => F.box === "all" || (F.box === "new") === isNew(m)).filter(m => !q || [m.name, m.phone, m.text].join(" ").toLowerCase().includes(q));
+  const box = [["new", "New", M.filter(isNew).length], ["done", "Answered", M.filter(m => m.done).length], ["all", "All", M.length]];
+  return head + `<p class="muted sm rmintro">Messages customers send from the website's Contact form. Answer by SMS, WhatsApp or a call, then it moves to <b>Answered</b>. The shop admin (Messages) shows the same messages.</p>
+  <div class="filters"><select class="in" data-mfs="box" aria-label="Show">${box.map(([k, l, n]) => `<option value="${k}" ${F.box === k ? "selected" : ""}>${l} (${n})</option>`).join("")}</select>
+    <input class="in" type="search" placeholder="Search name, phone, text…" value="${esc(F.q)}" data-mf="q" aria-label="Search"></div>
+  <div class="msglist">${L.length ? L.slice(0, 300).map(m => { const wa = waNum(m.phone); return `<div class="panel msg ${m.done ? "done" : ""}">
+    <div class="msgtop"><b>${esc(m.name || "—")}</b><a href="tel:${esc(m.phone)}">${esc(m.phone)}</a><span class="grow"></span><small class="muted">${esc(m.date ? fmtDay(m.date.slice(0, 10)) : "")}</small></div>
+    <p class="msgtext">${esc(m.text)}</p>
+    <div class="rowacts">${m.done ? `<small class="muted">✓ Answered${m.done.via ? " by " + esc(m.done.via) : ""} · ${esc(m.done.by)} · ${when(m.done.at)}</small><span class="grow"></span><button type="button" class="btn sm ghost" data-mdone="${m.key}|0">Mark as new</button>`
+      : `${d.sms ? `<button type="button" class="btn sm" data-mreply="${m.key}">✉ Reply by SMS</button>` : ""}${wa ? `<a class="btn sm ghost" href="https://wa.me/${wa}" target="_blank" rel="noopener" data-mwa="${m.key}">WhatsApp</a>` : ""}<a class="btn sm ghost" href="tel:${esc(m.phone)}" data-mcall="${m.key}">Call</a><span class="grow"></span><button type="button" class="btn sm ghost" data-mdone="${m.key}|1">Mark as answered</button>`}</div></div>`; }).join("")
+    : `<div class="panel"><p class="muted pad">${F.box === "new" ? "No new messages. 🎉" : "Nothing here."}</p></div>`}</div>`;
+};
+function msgRecipients() {
+  const F = S.mf, seen = new Set(), out = [];
+  const add = (p, n, o) => { const k = String(p || "").replace(/\D/g, "").replace(/^88/, ""); if (!/^01[3-9]\d{8}$/.test(k) || seen.has(k)) return; seen.add(k); out.push({ p: k, n: n || "", o: o || "" }); };
+  if (F.mode === "one") add(F.num); else if (F.mode === "paste") String(F.paste).split(/[\s,;]+/).forEach(x => add(x)); else (F.to || []).forEach(r => add(r.p, r.n, r.o));
+  return out;
+}
+function msgSendTab() {
+  const F = S.mf, R = msgRecipients(), days = [[7, "last 7 days"], [30, "last 30 days"], [90, "last 3 months"], [365, "last year"], [0, "any time"]];
+  const needLoad = (F.mode === "status" || F.mode === "all") && F.to === null;
+  if (needLoad) setTimeout(msgLoadTo, 0);
+  return `<div class="panel stack msgsend">
+    <div class="chips">${[["status", "Customers by order status"], ["all", "All customers"], ["one", "One number"], ["paste", "Paste numbers"]].map(([k, l]) => `<button type="button" class="chip ${F.mode === k ? "on" : ""}" data-mmode="${k}">${l}</button>`).join("")}</div>
+    ${F.mode === "one" ? `<label>Mobile number<input class="in" inputmode="tel" value="${esc(F.num)}" data-mf="num" data-nore placeholder="01XXXXXXXXX"></label>`
+      : F.mode === "paste" ? `<label>Numbers (one per line, or with commas)<textarea class="in" rows="4" data-mf="paste" data-nore placeholder="017XXXXXXXX&#10;018XXXXXXXX">${esc(F.paste)}</textarea></label>`
+      : `<div class="fgrid">${F.mode === "status" ? `<label>Order status<select class="in" data-mfs="status">${S.msg.statuses.map(s => `<option ${F.status === s ? "selected" : ""}>${s}</option>`).join("")}</select></label>` : ""}
+        <label>Ordered in<select class="in" data-mfs="days">${days.map(([v, l]) => `<option value="${v}" ${+F.days === v ? "selected" : ""}>${l}</option>`).join("")}</select></label></div>`}
+    <p class="msgrcp muted sm">${msgRcpText(R, needLoad)}</p>
+    <label>Message<textarea class="in" rows="5" maxlength="480" data-mf="msg" data-nore placeholder="Hi {name}, …">${esc(F.msg)}</textarea></label>
+    <p class="muted sm">You can use {name} (customer's name), {order} (their order number), {hotline} and {website}. Each customer gets their own copy. <span class="msgcount"></span></p>
+    <div class="row"><button type="button" class="btn" data-msend ${S.msg.sms ? "" : "disabled"}>✉ Send SMS</button>${S.msg.sms ? "" : `<span class="muted sm">SMS is off in the shop (Admin → SMS).</span>`}</div>
+    <div class="msgres"></div></div>`;
+}
+function msgRcpText(R, loading) {
+  if (loading) return "Finding customers…";
+  if (!R.length) return S.mf.mode === "one" || S.mf.mode === "paste" ? "Type a mobile number (01XXXXXXXXX)." : "No customers found. Pick another status or time.";
+  return `<b>${R.length}</b> customer${R.length === 1 ? "" : "s"}: ${R.slice(0, 8).map(r => esc(r.n ? `${r.n} (${r.p})` : r.p)).join(", ")}${R.length > 8 ? ` and ${R.length - 8} more` : ""}`;
+}
+function msgSendInfo() {
+  const R = msgRecipients(), m = S.mf.msg, n = smsLen(m), c = $(".msgcount"), l = $(".msgrcp");
+  if (l) l.innerHTML = msgRcpText(R, false);
+  if (c) c.textContent = m ? `${m.length} letters · ${n} SMS each · about ${n * R.length} SMS in all${/[^\x00-\x7F]/.test(m) ? " (Bangla letters make each SMS shorter)" : ""}` : "";
+}
+async function msgLoadTo() {
+  const F = S.mf; try { const r = await api("msg_rcpt", { status: F.mode === "all" ? "all" : F.status, days: +F.days }); F.to = r.to; } catch (e) { F.to = []; toast(e.message, true); }
+  msgSendInfo();
+}
+async function msgSend(btn) {
+  const F = S.mf, R = msgRecipients(), m = F.msg.trim(), out = $(".msgres");
+  if (!R.length) return toast("Add at least one mobile number", true);
+  if (!m) return toast("Write the message first", true);
+  const ex = m.replaceAll("{name}", R[0].n || "Customer").replaceAll("{order}", R[0].o || "").replaceAll("{website}", "ownbeauty.com.bd");
+  if (!confirm(`Send this SMS to ${R.length} customer${R.length === 1 ? "" : "s"} (about ${smsLen(m) * R.length} SMS)?\n\nThe first one will read:\n${ex}`)) return;
+  btn.disabled = true; let ok = 0; const bad = [];
+  for (let i = 0; i < R.length; i += 25) {
+    out.innerHTML = `<p class="muted">Sending… ${i} of ${R.length}</p>`;
+    try { const r = await api("msg_send", { message: m, to: R.slice(i, i + 25) }); r.results.forEach(x => x.ok ? ok++ : bad.push(x)); }
+    catch (e) { R.slice(i, i + 25).forEach(x => bad.push({ p: x.p, info: e.message })); }
+  }
+  btn.disabled = false;
+  out.innerHTML = `<p class="${bad.length ? "notice" : "st ok"}">✓ ${ok} sent${bad.length ? `, ${bad.length} not sent` : ""}</p>${bad.length ? `<ul class="sm">${bad.slice(0, 30).map(x => `<li>${esc(x.p)}: ${esc(x.info)}</li>`).join("")}</ul>` : ""}`;
+  toast(`${ok} SMS sent${bad.length ? `, ${bad.length} not sent` : ""}`, !!bad.length);
+}
+const SMSTYPE = { custom: "Your message", status: "Order status", order: "New order", paid: "Payment", otp: "Login code", reorder: "Re-order reminder", review: "Review request", admin: "Shop alert", shop: "Shop alert", test: "Test" };
+function msgLogTab() {
+  const F = S.mf, q = F.lq.trim().toLowerCase(), all = S.msg.log || [];
+  const types = [...new Set(all.map(x => x.type))];
+  const L = all.filter(x => (!F.ltype || x.type === F.ltype) && (!q || [x.to, x.msg, x.ref].join(" ").toLowerCase().includes(q)));
+  return `<p class="muted sm rmintro">Every SMS the shop and the inventory sent (newest first, the last 300). The shop admin's SMS page shows the same list.</p>
+  <div class="filters"><select class="in" data-mfs="ltype" aria-label="Kind"><option value="">All kinds</option>${types.map(t => `<option value="${esc(t)}" ${F.ltype === t ? "selected" : ""}>${esc(SMSTYPE[t] || t)}</option>`).join("")}</select>
+    <input class="in" type="search" placeholder="Search number, text, order…" value="${esc(F.lq)}" data-mf="lq" aria-label="Search"></div>
+  <div class="panel tablewrap">${L.length ? `<table class="rmtab"><thead><tr><th>When</th><th>To</th><th>Message</th><th></th></tr></thead><tbody>${L.map(x => `<tr>
+    <td data-l="When"><small>${when(x.t * 1000)}</small></td><td data-l="To"><b>${esc(x.to || "—")}</b><small class="muted">${esc(SMSTYPE[x.type] || x.type)}${x.ref ? " · " + esc(x.ref) : ""}</small></td>
+    <td data-l="Message"><small>${esc(x.msg)}</small></td><td data-l="">${x.ok ? `<span class="st ok">Sent</span>` : `<span class="st ${x.skip ? "low" : "out"}">${x.skip ? "Not sent" : "Failed"}</span><small class="muted">${esc(x.info)}</small>`}</td></tr>`).join("")}</tbody></table>` : `<p class="muted pad">No SMS yet.</p>`}</div>`;
+}
+function msgReplyForm(key) {
+  const m = S.msg.messages.find(x => x.key === key); if (!m) return;
+  const first = String(m.name || "").trim().split(/\s+/)[0] || "";
+  const v = `Hi ${first || "there"}, thank you for your message. `;
+  modal(`<h2>Reply to ${esc(m.name || m.phone)}</h2><p class="muted sm">${esc(m.phone)}</p><blockquote class="msgq">${esc(m.text)}</blockquote>
+    <form data-form="mreply"><input type="hidden" name="key" value="${esc(key)}">
+    <label>Your SMS<textarea class="in" name="msg" rows="4" maxlength="480" data-rmmsg>${esc(v)}</textarea><small class="muted" data-rmlen>${v.length} letters</small></label>
+    <div class="macts"><span class="grow"></span><button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn">✉ Send SMS</button></div></form>`);
+}
+async function msgDone(key, done, via) { try { await api("msg_done", { key, done: done ? 1 : 0, via: via || "" }); toast(done ? "Marked as answered" : "Marked as new"); rerender(); } catch (e) { toast(e.message, true); } }
+document.addEventListener("click", async e => {
+  const a = e.target.closest("a[data-mwa],a[data-mcall]");
+  if (a) { const k = a.dataset.mwa || a.dataset.mcall; setTimeout(() => { if (confirm("Did you answer this customer? Mark the message as answered?")) msgDone(k, true, a.dataset.mwa ? "WhatsApp" : "call"); }, 400); return; }
+  const t = e.target.closest("button"); if (!t) return; const d = t.dataset;
+  if (d.mtab) { S.mf.tab = d.mtab; history.replaceState(null, "", "#messages"); return rerender(); }
+  if (d.mmode) { S.mf.mode = d.mmode; if (d.mmode === "status" || d.mmode === "all") S.mf.to = null; return rerender(); }
+  if (d.mdone) { const [k, v] = d.mdone.split("|"); return msgDone(k, v === "1"); }
+  if (d.mreply) return msgReplyForm(d.mreply);
+  if (d.msend !== undefined) return msgSend(t);
+});
+document.addEventListener("input", e => {
+  const t = e.target, k = t.dataset && t.dataset.mf; if (!k || !S.mf) return; S.mf[k] = t.value;
+  if (t.dataset.nore !== undefined) return msgSendInfo();
+  clearTimeout(S.mft); S.mft = setTimeout(async () => { await rerender(); const n = $(`[data-mf="${k}"]`); if (n) { n.focus(); n.selectionStart = n.selectionEnd = n.value.length; } }, 300);
+});
+document.addEventListener("change", e => {
+  const t = e.target, k = t.dataset && t.dataset.mfs; if (!k || !S.mf) return; S.mf[k] = t.value;
+  if (k === "status" || k === "days") S.mf.to = null;
+  rerender();
+});
+document.addEventListener("submit", async e => {
+  const f = e.target; if (f.dataset.form !== "mreply") return; e.preventDefault();
+  const m = S.msg.messages.find(x => x.key === f.elements.key.value), btn = e.submitter; if (!m) return; if (btn) btn.disabled = true;
+  try {
+    const r = await api("msg_send", { message: f.elements.msg.value, to: [{ p: m.phone, n: m.name, o: "" }] });
+    const x = r.results[0]; if (!x || !x.ok) throw new Error("SMS not sent: " + (x ? x.info : "no number"));
+    await api("msg_done", { key: m.key, done: 1, via: "SMS" }); closeModal(); toast("SMS sent"); rerender();
   } catch (er) { toast(er.message, true); }
   if (btn && document.contains(btn)) btn.disabled = false;
 });

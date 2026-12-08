@@ -25,6 +25,7 @@ $v = fn($f) => $f . '?v=' . @filemtime(__DIR__ . '/' . $f);
     <a href="#dashboard" data-r="dashboard"><span>◧</span>Dashboard</a>
     <a href="#orders" data-r="orders"><span>☰</span>Orders</a>
     <a href="#customers" data-r="customers"><span>☺</span>Customers</a>
+    <a href="#messages" data-r="messages"><span>✉</span>Messages &amp; SMS<b class="navbadge" id="msgbadge" hidden></b></a>
     <a href="#reorder" data-r="reorder"><span>↺</span>Re-order reminders</a>
     <a href="#reviews" data-r="reviews"><span>★</span>Review requests</a>
     <a href="#stock" data-r="stock"><span>▦</span>Stock &amp; prices</a>

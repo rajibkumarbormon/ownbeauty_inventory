@@ -279,3 +279,12 @@ function inv_json_then($x, callable $after): void {
   exit;
 }
 function inv_h(string $s): string { return htmlspecialchars($s, ENT_QUOTES, 'UTF-8'); }
+
+/** A website message (the shop's "messages" collection) gets a steady key, so it can be marked as answered. */
+function inv_msg_key(string $doc, array $m): string { return substr(sha1($doc . '|' . ($m['date'] ?? '') . '|' . ($m['phone'] ?? '') . '|' . ($m['text'] ?? '')), 0, 16); }
+/** How many website messages nobody has answered yet. */
+function inv_msg_new(): int {
+  $done = json_decode((string)inv_meta_get('inv_msg_done'), true) ?: []; $n = 0;
+  foreach (inv_docs('messages') as $doc => $d) foreach ((array)($d['list'] ?? []) as $m) if (is_array($m) && !isset($done[inv_msg_key((string)$doc, $m)])) $n++;
+  return $n;
+}
